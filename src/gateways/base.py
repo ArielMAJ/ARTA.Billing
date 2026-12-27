@@ -65,6 +65,28 @@ class PaymentNow:
 
 
 @dataclass(frozen=True)
+class Receipt:
+    """What only the gateway knows of a payment. It is told once, and never kept here"""
+
+    name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    place: str | None = None
+    method: str | None = None
+    """Such as visa 4242, credit"""
+    discount: int = 0
+    fee: int | None = None
+    net: int | None = None
+    fee_currency: str = ""
+    invoice: str | None = None
+    statement: str | None = None
+    risk: str | None = None
+    link: str | None = None
+    """Where who takes care of it sees all of it"""
+    is_test: bool = False
+
+
+@dataclass(frozen=True)
 class Buyer:
     email: str
     name: str
@@ -125,6 +147,10 @@ class Gateway(Protocol):
 
     async def discount(self, draft: str, percent_off: int) -> None:
         """In a payment that wasn't charged yet"""
+        ...
+
+    async def receipt(self, paid: PaymentNow) -> Receipt:
+        """As much as can be known now. It never fails"""
         ...
 
     async def subscription(self, id: str) -> SubscriptionNow: ...

@@ -24,8 +24,8 @@ Who already pays keeps the price that it had. `number` is the one of the version
 
 ## What happens with the credits
 
-- The first plan gives one week of it at once, which lasts `bonus_days`. Leaving in the trial takes it back. Paying six months at once gives one more, after the payment.
-- The amount of each week begins with the first payment.
+- The first payment of the first plan gives one more week of it as a bonus, which lasts `bonus_days`. Paying six months at once gives another one.
+- The limits of the AI are the ones of the plan since the trial, and leaving in the trial ends them. With a card that already had a trial, they begin with the payment.
 - A payment of someone invited counts after `referral_wait_days`, if it wasn't given back.
 - Coupons and referrals don't add up: the largest one is used, in each payment.
 
@@ -60,6 +60,8 @@ With a key whose hash is in `ADMIN_KEYS_SHA256`, and `X-PROJECT` with the projec
 `make up` starts it with its database at http://localhost:3006/health. To change it: `make install`, `make test-database` once, and `make check`.
 
 The settings are in [.env.example](.env.example), with what each one does. In Stripe, the webhook goes to `/webhooks/stripe` with the events that are in `EVENTS`, in `src/gateways/stripe.py`.
+
+At each new payment, whoever takes care of the platform gets an email with all of it, sent by ARTA.Notifications (`NOTIFICATIONS_URL` and its key). `PUT /alerts` turns it off and on, which is a page of the backoffice. Who paid is asked to Stripe at that moment and isn't kept here.
 
 One account of Stripe serves every project, so the statement of the card says which one it was: `ARTA GESTAO` in a subscription and `ARTA* GESTAO` in credits, from the id of the project. For the second one, the shortened descriptor of the account has to be `ARTA`.
 

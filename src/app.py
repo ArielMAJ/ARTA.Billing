@@ -36,6 +36,7 @@ def get_app() -> FastAPI:
         owners.router,
         admin.router,
         admin.every_project,
+        admin.every_alert,
     ):
         app.include_router(router)
     if len(Config.HASH_KEY) < 32:

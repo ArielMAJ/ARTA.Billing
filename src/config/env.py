@@ -42,7 +42,7 @@ def _database_url() -> URL:
 
 class Config:
     ENVIRONMENT = _text("ENVIRONMENT", "DEV")
-    VERSION = "0.3.1"
+    VERSION = "0.4.0"
 
     HOST = _text("APPLICATION_HOST", "127.0.0.1")
     PORT = int(_text("APPLICATION_PORT", "3000"))
@@ -92,6 +92,13 @@ class Config:
     STRIPE_WEBHOOK_SECRET = _text("STRIPE_WEBHOOK_SECRET")
     # Only another one in tests
     STRIPE_API_URL = _text("STRIPE_API_URL", "https://api.stripe.com").rstrip("/")
+
+    # ARTA.Notifications, which sends the emails about payments to who gets its reports
+    NOTIFICATIONS_URL = _text("NOTIFICATIONS_URL").rstrip("/")
+    NOTIFICATIONS_API_KEY = _text("NOTIFICATIONS_API_KEY")
+    NOTIFICATIONS_BYPASS_SECRET = _text("NOTIFICATIONS_BYPASS_SECRET")
+    # Of those emails: en, pt-BR or es
+    OWNER_LANGUAGE = _text("OWNER_LANGUAGE", "en")
 
     # So that nobody can read from the database who had a trial. Never changes
     HASH_KEY = _text("HASH_KEY")
