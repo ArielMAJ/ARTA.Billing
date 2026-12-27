@@ -191,3 +191,13 @@ class Event(Base):
     gateway: Mapped[str] = mapped_column(String(20))
     external_id: Mapped[str] = mapped_column(String(255))
     kind: Mapped[str] = mapped_column(String(80))
+
+
+class Switch(Base):
+    """What who takes care of the platform turned on or off. On until then."""
+
+    __tablename__ = "switches"
+
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    is_on: Mapped[bool]
+    changed_by: Mapped[str] = mapped_column(String(80))

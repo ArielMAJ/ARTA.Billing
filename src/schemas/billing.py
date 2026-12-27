@@ -138,6 +138,21 @@ class PaymentOut(Output):
     refunded_at: datetime | None
 
 
+class ByIn(Input):
+    by: text(80, 1)  # type: ignore[valid-type]
+
+
+class AlertsOut(Output):
+    payments: bool | None
+    """An email at each new payment. None when there is no way to send it"""
+
+
+class AlertsIn(ByIn):
+    """What is missing stays as it is"""
+
+    payments: bool | None = None
+
+
 class CouponIn(Input):
     code: Code
     percent: Annotated[int, Field(ge=1, le=100)]
@@ -192,10 +207,6 @@ class OverviewOut(Output):
 
 class ProjectIn(Input):
     id: Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")]
-    by: text(80, 1)  # type: ignore[valid-type]
-
-
-class ByIn(Input):
     by: text(80, 1)  # type: ignore[valid-type]
 
 

@@ -6,6 +6,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 
 from src.schemas.billing import (
+    AlertsIn,
+    AlertsOut,
     ByIn,
     CouponIn,
     CouponOut,
@@ -16,13 +18,31 @@ from src.schemas.billing import (
     SubscriberOut,
 )
 from src.schemas.offer import OfferIn, OfferOut
-from src.services import billing, coupons, offers, projects
+from src.services import alerts, billing, coupons, offers, projects
 from src.services.projects import ManagedProject
 
 router = APIRouter(tags=["Admin"])
 every_project = APIRouter(
     prefix="/projects", tags=["Projects"], dependencies=[Depends(projects.admin)]
 )
+
+
+every_alert = APIRouter(
+    prefix="/alerts", tags=["Alerts"], dependencies=[Depends(projects.admin)]
+)
+
+
+@every_alert.get("")
+async def get_alerts() -> AlertsOut:
+    """The emails to who takes care of the platform, about every project."""
+    return await alerts.show()
+
+
+@every_alert.put("")
+async def change_alerts(new: AlertsIn) -> AlertsOut:
+    if new.payments is not None:
+        await alerts.turn(new.payments, new.by)
+    return await alerts.show()
 
 
 @router.get("/offer")

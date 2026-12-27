@@ -23,6 +23,8 @@ os.environ |= {
     "STRIPE_WEBHOOK_SECRET": "whsec_test",
     "STRIPE_API_URL": "https://stripe.test",
     "HASH_KEY": "h" * 40,
+    "NOTIFICATIONS_URL": "http://notifications",
+    "NOTIFICATIONS_API_KEY": "notifications-key",
     "LIMITS_MULTIPLIER": "1000",
 }
 
@@ -33,9 +35,9 @@ from sqlalchemy import text
 from src.app import get_app
 from src.database.engine import engine
 from src.gateways import GATEWAYS
-from src.services import credits
+from src.services import alerts, credits
 from src.utils import rate_limits
-from tests.fakes import DAY, FakeCredits, FakeStripe
+from tests.fakes import DAY, FakeCredits, FakeNotifications, FakeStripe
 
 URLS = {"done_url": "https://app/ok", "back_url": "https://app/plans"}
 BUYER = {"email": "ana@example.com", "name": "Guincho Ana", **URLS}
@@ -72,6 +74,7 @@ class World:
         self.client = client
         self.stripe = FakeStripe()
         self.credits = FakeCredits()
+        self.emails = FakeNotifications()
         self.last_event: tuple[bytes, dict] = (b"", {})
 
     async def ask(self, method, path, body=None, *, key="gestao", project=""):
@@ -149,8 +152,8 @@ async def clean_database():
     async with engine.begin() as db:
         await db.execute(
             text(
-                "TRUNCATE owners, offers, coupons, events, projects, project_keys"
-                " CASCADE"
+                "TRUNCATE owners, offers, coupons, events, projects, project_keys,"
+                " switches CASCADE"
             )
         )
     yield
@@ -174,6 +177,8 @@ async def world(app, monkeypatch):
         monkeypatch.setattr(gateway._client._requestor._client, "_client_async", fake)
         others = httpx.AsyncClient(transport=httpx.MockTransport(world.credits.answer))
         monkeypatch.setattr(credits, "_client", others)
+        mail = httpx.AsyncClient(transport=httpx.MockTransport(world.emails.answer))
+        monkeypatch.setattr(alerts, "_client", mail)
         rate_limits._memory.clear()
         yield world
 

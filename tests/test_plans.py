@@ -14,13 +14,15 @@ async def test_a_trial_that_becomes_a_plan(shop):
     has = await shop.has("ana")
     assert (has["plan"]["id"], has["status"]) == ("team", "trial")
     assert has["plan"]["limits"] == {"people": 3}
-    # A whole week of credits at once, and the one of each week only after paying
-    assert shop.credits.left("ana") == {"first": 6000}
-    assert shop.credits.week("ana") == (None, None)
+    # The limits are the ones of the plan at once, and the bonus comes with the payment
+    assert shop.credits.left("ana") == {}
+    assert shop.credits.week("ana") == (6000, 1500)
 
     one["status"] = "active"
     await shop.hear("customer.subscription.updated", one)
-    assert shop.credits.week("ana") == (None, None)
+    # Stripe only charges about one hour later
+    assert shop.credits.week("ana") == (6000, 1500)
+    assert shop.credits.left("ana") == {}
     await shop.pay(one)
     assert shop.credits.week("ana") == (6000, 1500)
     assert shop.credits.left("ana") == {"first": 6000}
@@ -38,23 +40,41 @@ async def test_a_trial_that_becomes_a_plan(shop):
     assert shop.credits.week("ana") == (None, None)
 
 
-async def test_leaving_in_the_trial_takes_only_the_bonus(shop):
+async def test_leaving_in_the_trial_ends_its_limits(shop):
     one = await shop.subscribe("ana")
     page = await shop.ask("POST", "/owners/ana/credits", {**BUYER, "pack": "small"})
     bought = shop.stripe.buy(page.json()["url"].rsplit("/", 1)[1])
     await shop.hear("checkout.session.completed", bought)
-    assert shop.credits.left("ana") == {"first": 6000, "bought": 2000}
+    assert shop.credits.left("ana") == {"bought": 2000}
+    assert shop.credits.week("ana") == (6000, 1500)
 
     left = (await shop.ask("POST", "/owners/ana/cancel")).json()
     assert (left["ends_at_period"], left["next_plan"]) == (True, "free")
     assert left["plan"]["id"] == "team"
+    assert shop.credits.week("ana") == (None, None)
     assert shop.credits.left("ana") == {"bought": 2000}
-    # Changing one's mind doesn't give them again
     back = (await shop.ask("POST", "/owners/ana/resume")).json()
     assert back["ends_at_period"] is False
-    assert shop.credits.left("ana") == {"bought": 2000}
-    await shop.pay(one)
     assert shop.credits.week("ana") == (6000, 1500)
+    await shop.pay(one)
+    assert shop.credits.left("ana") == {"first": 6000, "bought": 2000}
+    assert shop.credits.week("ana") == (6000, 1500)
+
+
+async def test_a_larger_plan_in_the_trial_has_its_limits_at_once(shop):
+    await shop.subscribe("ana", "solo")
+    assert shop.credits.week("ana") == (1500, 750)
+    larger = {"plan": "company", "months": 1}
+    assert (await shop.ask("POST", "/owners/ana/change", larger)).status_code == 200
+    assert shop.credits.week("ana") == (15000, 2250)
+
+
+async def test_a_trial_that_is_never_paid_loses_the_limits(shop):
+    one = await shop.subscribe("ana")
+    one["status"] = "past_due"
+    await shop.hear("customer.subscription.updated", one)
+    assert shop.credits.week("ana") == (None, None)
+    assert shop.credits.left("ana") == {}
 
 
 async def test_leaving_after_paying_keeps_what_was_paid(shop):
@@ -77,7 +97,7 @@ async def test_leaving_in_the_page_of_the_gateway(shop):
 
 async def test_six_months_give_one_more_week_after_paying(shop):
     one = await shop.subscribe("ana", "solo", 6)
-    assert shop.credits.left("ana") == {"first": 1500}
+    assert shop.credits.left("ana") == {}
     await shop.pay(one)
     assert shop.credits.left("ana") == {"first": 1500, "long": 1500}
     await shop.pay(one)
@@ -116,6 +136,7 @@ async def test_the_same_card_gets_no_bonus_again(shop):
     await shop.subscribe("ana", card="same")
     await shop.subscribe("bia", card="same")
     assert shop.credits.left("bia") == {}
+    assert shop.credits.week("bia") == (None, None)
     assert (await shop.has("bia"))["status"] == "trial"
 
 
@@ -218,7 +239,7 @@ async def test_only_one_plan_at_a_time(shop):
     await shop.hear("customer.subscription.created", second)
     assert second["status"] == "canceled"
     assert (await shop.has("ana"))["plan"]["id"] == "team"
-    assert shop.credits.left("ana") == {"first": 6000}
+    assert shop.credits.week("ana") == (6000, 1500)
 
 
 async def test_turning_it_off(shop):
