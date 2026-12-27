@@ -1,0 +1,110 @@
+"""What a project sells. All of it is changed in the backoffice, without a deploy."""
+
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated, Literal
+
+from pydantic import BeforeValidator, Field, field_serializer, model_validator
+
+from src.schemas.fields import Input, text
+
+Slug = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
+Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+Cents = Annotated[int, Field(ge=100, le=10_000_000)]
+"""Of the currency. Gateways refuse less than some cents"""
+Credits = Annotated[int, Field(ge=0, le=1_000_000)]
+Percent = Annotated[int, Field(ge=0, le=100)]
+Times = Annotated[Decimal, Field(ge=0, le=1000, decimal_places=2)]
+Months = Annotated[
+    Literal[1, 6],
+    # The keys of a JSON are always texts
+    BeforeValidator(lambda value: {"1": 1, "6": 6}.get(value, value)),
+]
+Mode = Literal["on", "subscribers", "off"]
+"""`subscribers`: who has a plan goes on, and nobody else can begin one"""
+
+
+class Plan(Input):
+    id: Slug
+    name: text(40, 1)  # type: ignore[valid-type]
+    prices: dict[Months, Cents] = {}
+    """By how many months are paid at once. Empty in the free one"""
+    week: Times
+    """How many times `week_credits` the owner has in a week"""
+    session: Times
+    """The same, for one person in 5 hours"""
+    limits: Annotated[
+        dict[Key, Annotated[int, Field(ge=0, le=1_000_000)]], Field(max_length=40)
+    ] = {}
+    """What only the project knows what is, and makes true"""
+    referral_percent: Percent = 0
+    """What who invited pays less while this plan is paid"""
+    is_highlighted: bool = False
+
+    @field_serializer("week", "session")
+    def _as_number(self, value: Decimal) -> float:
+        return float(value)
+
+
+class Pack(Input):
+    """Credits that are bought once"""
+
+    id: Slug
+    price: Cents
+    credits: Annotated[int, Field(ge=1, le=1_000_000)]
+
+
+class Offer(Input):
+    mode: Mode = "off"
+    gateway: Literal["stripe"] = "stripe"
+    """For who begins from now on. Who has a plan stays where it is"""
+    currency: Literal["BRL"] = "BRL"
+    plans: Annotated[list[Plan], Field(max_length=10)] = []
+    packs: Annotated[list[Pack], Field(max_length=10)] = []
+    week_credits: Credits = 0
+    trial_days: Annotated[int, Field(ge=0, le=60)] = 7
+    invited_trial_days: Annotated[int, Field(ge=0, le=60)] = 14
+    bonus_days: Annotated[int, Field(ge=1, le=366)] = 30
+    """How long the credits of the first plan last, and the ones of who was invited"""
+    bought_days: Annotated[int, Field(ge=1, le=1830)] = 365
+    referral_credits: Credits = 0
+    """For each month that someone invited paid"""
+    referral_wait_days: Annotated[int, Field(ge=0, le=60)] = 7
+    """Before a payment counts, as it can be given back"""
+    most_referral_percent: Percent = 30
+
+    @model_validator(mode="after")
+    def _makes_sense(self) -> "Offer":
+        for many in (self.plans, self.packs):
+            if len({one.id for one in many}) != len(many):
+                raise ValueError("REPEATED_ID")
+        if self.plans and [bool(plan.prices) for plan in self.plans].count(False) != 1:
+            raise ValueError("ONE_FREE_PLAN")
+        if self.mode != "off" and not self.plans:
+            raise ValueError("NO_PLANS")
+        return self
+
+    @property
+    def free(self) -> Plan:
+        return next(plan for plan in self.plans if not plan.prices)
+
+    def plan(self, id: str) -> Plan | None:
+        return next((plan for plan in self.plans if plan.id == id), None)
+
+    def pack(self, id: str) -> Pack | None:
+        return next((pack for pack in self.packs if pack.id == id), None)
+
+    def credits_of(self, times: Decimal) -> int:
+        whole = (times * self.week_credits).to_integral_value(ROUND_HALF_UP)
+        return min(int(whole), 1_000_000)
+
+
+class OfferIn(Offer):
+    changed_by: text(80, 1)  # type: ignore[valid-type]
+    number: int
+    """The one that was being changed, so that nobody undoes what another one did"""
+
+
+class OfferOut(Offer):
+    number: int
+    is_ready: dict[str, bool]
+    """Which gateways have their keys here"""

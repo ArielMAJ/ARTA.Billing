@@ -1,0 +1,618 @@
+"""
+What each owner has. The gateway is who knows what was paid, so what it says replaces
+what is here, whatever the order in which it arrives. Then ARTA.Credits gets what comes
+from it, and if it can't, nothing is saved and the gateway says it again later.
+"""
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from loguru import logger
+from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.database.engine import session
+from src.database.models import Event, Gift, Owner, Payment, Subscription
+from src.exceptions.errors import ApiError, Conflict, NotFound
+from src.gateways import gateway
+from src.gateways.base import Article, Buyer, News, PaymentNow, SubscriptionNow, Whose
+from src.schemas.billing import (
+    BillingOut,
+    ChangeIn,
+    CheckoutIn,
+    CouponCheckIn,
+    Discount,
+    GoTo,
+    OverviewOut,
+    PackIn,
+    PaymentOut,
+    PlansOut,
+    PortalIn,
+    RegisterIn,
+    SubscriberOut,
+)
+from src.schemas.offer import Offer, Plan
+from src.services import coupons, credits, offers, owners, referrals
+
+FIRST = "first"
+LONG = "long"
+"""References of the credits that come with a plan, and with paying many months"""
+
+
+async def plans(project: str) -> PlansOut:
+    async with session() as db:
+        offer = await offers.current(db, project)
+    return PlansOut.model_validate(offer)
+
+
+async def register(project: str, id: str, who: RegisterIn) -> BillingOut:
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        owners.remember(owner, owners.of_who(who))
+        await owners.set_inviter(db, owner, who.code)
+        return await _describe(db, owner)
+
+
+async def get(project: str, id: str) -> BillingOut:
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        return await _describe(db, owner)
+
+
+async def payments(project: str, id: str) -> list[PaymentOut]:
+    async with session() as db:
+        rows = await db.scalars(
+            select(Payment)
+            .join(Owner, Owner.id == Payment.owner_id)
+            .where(Owner.project == project, Owner.owner == id)
+            .order_by(Payment.paid_at.desc())
+            .limit(100)
+        )
+        return [PaymentOut.model_validate(row) for row in rows]
+
+
+async def check_coupon(project: str, id: str, new: CouponCheckIn) -> Discount:
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        offer = await offers.current(db, project)
+        _priced(offer, new.plan, new.months)
+        coupon = await coupons.check(db, owner, new.coupon, new.plan, new.months)
+        return Discount(percent=coupon.percent, source="coupon")
+
+
+async def checkout(project: str, id: str, new: CheckoutIn) -> GoTo:
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        offer = await offers.current(db, project)
+        if offer.mode != "on":
+            raise _closed()
+        plan, price = _priced(offer, new.plan, new.months)
+        if await _running(db, owner):
+            raise Conflict("There is already a plan.", code="ALREADY_HAS_PLAN")
+        owners.remember(owner, owners.of_who(new))
+        is_first = not await owners.has_tried(db, owner)
+        coupon = (
+            await coupons.keep(db, owner, new.coupon, plan.id, new.months)
+            if new.coupon
+            else None
+        )
+        days = _trial_days(offer, owner) if is_first else 0
+        off = 0
+        if not days:
+            # In a trial, the first payment gets it when it is made
+            found = await referrals.of(db, owner, offer)
+            off = max(coupon.percent if coupon else 0, found.percent)
+        more = {"first": "1" if is_first else "0"}
+        if coupon:
+            more["coupon"] = str(coupon.id)
+        return await _open(
+            db,
+            owner,
+            offer,
+            Whose(project, id, more),
+            Article(plan.id, plan.name, price, offer.currency, new.months),
+            new,
+            trial_days=days,
+            percent_off=off,
+        )
+
+
+async def buy(project: str, id: str, new: PackIn) -> GoTo:
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        offer = await offers.current(db, project)
+        pack = offer.pack(new.pack)
+        # Credits are only for who has a plan, also when nobody else can begin one
+        if offer.mode == "off":
+            raise _closed()
+        if not pack:
+            raise NotFound()
+        if not await _running(db, owner):
+            raise ApiError("Only with a plan.", code="NEEDS_PLAN", status=403)
+        amount = f"{pack.credits / 100:.2f}".replace(".", ",")
+        return await _open(
+            db,
+            owner,
+            offer,
+            Whose(project, id, {"credits": str(pack.credits)}),
+            Article(pack.id, f"Créditos {amount}", pack.price, offer.currency),
+            new,
+        )
+
+
+async def _open(
+    db: AsyncSession,
+    owner: Owner,
+    offer: Offer,
+    whose: Whose,
+    article: Article,
+    new: CheckoutIn | PackIn,
+    **options: int,
+) -> GoTo:
+    pays = gateway(offer.gateway)
+    if owner.open_checkout:
+        # Two pages open at once could be paid twice
+        name, last = owner.open_checkout.split(":", 1)
+        await gateway(name).close_checkout(last)
+    customer = owner.customers.get(pays.name)
+    if not customer:
+        buyer = Buyer(new.email, new.name, new.language)
+        customer = await pays.new_customer(Whose(owner.project, owner.owner), buyer)
+        owner.customers = {**owner.customers, pays.name: customer}
+    checkout, url = await pays.checkout(
+        whose,
+        customer,
+        article,
+        language=new.language,
+        done_url=new.done_url,
+        back_url=new.back_url,
+        **options,
+    )
+    owner.open_checkout = f"{pays.name}:{checkout}"
+    return GoTo(url=url)
+
+
+async def portal(project: str, id: str, new: PortalIn) -> GoTo:
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        one = await _running(db, owner)
+        offer = await offers.current(db, project)
+        name = one.gateway if one else offer.gateway
+        customer = owner.customers.get(name)
+    if not customer:
+        raise NotFound()
+    return GoTo(url=await gateway(name).portal(customer, new.back_url))
+
+
+async def change(project: str, id: str, new: ChangeIn) -> BillingOut:
+    async with session() as db:
+        owner, one, offer = await _with_plan(db, project, id)
+        plan, price = _priced(offer, new.plan, new.months)
+        if (plan.id, new.months) == (one.plan, one.months):
+            return await _describe(db, owner)
+        await gateway(one.gateway).change(
+            Whose(project, id),
+            one.external_id,
+            Article(plan.id, plan.name, price, offer.currency, new.months),
+            is_trial=one.status == "trial",
+            is_more=price * one.months > one.price * new.months
+            or new.months > one.months,
+        )
+        return await _look_again(db, owner, one)
+
+
+async def cancel(project: str, id: str) -> BillingOut:
+    """What was paid stays until it ends. In a trial, its credits end now."""
+    async with session() as db:
+        owner, one, _ = await _with_plan(db, project, id)
+        await gateway(one.gateway).end_at_period(one.external_id, True)
+        return await _look_again(db, owner, one)
+
+
+async def resume(project: str, id: str) -> BillingOut:
+    async with session() as db:
+        owner, one, _ = await _with_plan(db, project, id)
+        await gateway(one.gateway).end_at_period(one.external_id, False)
+        return await _look_again(db, owner, one)
+
+
+async def start(project: str, id: str) -> BillingOut:
+    """Pays now, instead of when the trial ends."""
+    async with session() as db:
+        owner, one, offer = await _with_plan(db, project, id)
+        if one.status != "trial":
+            raise Conflict("It is not a trial.", code="NOT_A_TRIAL")
+        found = await _next_discount(db, owner, one, offer)
+        await gateway(one.gateway).pay_now(
+            one.external_id, found.percent if found else 0
+        )
+        return await _look_again(db, owner, one)
+
+
+async def hear(name: str, news: News) -> None:
+    """Something that the gateway said, which can be repeated or late."""
+    async with session() as db:
+        whose = news.whose or await _whose_charge(db, name, news.external_id)
+        if not whose:
+            return
+        owner = await owners.take(db, whose.project, whose.owner)
+        is_new = await db.scalar(
+            insert(Event)
+            .values(gateway=name, external_id=news.id, kind=news.kind)
+            .on_conflict_do_nothing()
+            .returning(Event.id)
+        )
+        if not is_new:
+            return
+        pays = gateway(name)
+        match news.about:
+            case "subscription":
+                now = await pays.subscription(news.external_id)
+                await _write(db, owner, name, now)
+            case "invoice":
+                paid = await pays.payment(news.external_id)
+                if paid:
+                    await _write_payment(db, owner, name, paid)
+            case "checkout":
+                paid = await pays.bought(news.external_id)
+                if paid:
+                    await _write_payment(db, owner, name, paid)
+            case "refund":
+                await _give_back(db, owner, name, news.external_id)
+            case "draft":
+                await _make_cheaper(db, owner, name, news.external_id)
+        await _send(db, owner)
+
+
+async def _whose_charge(db: AsyncSession, name: str, charge: str) -> Whose | None:
+    """A refund only says of which charge it is"""
+    row = await db.execute(
+        select(Owner.project, Owner.owner)
+        .join(Payment, Payment.owner_id == Owner.id)
+        .where(Payment.gateway == name, Payment.charge_id == charge)
+    )
+    found = row.first()
+    return Whose(*found) if found else None
+
+
+async def _write(
+    db: AsyncSession, owner: Owner, name: str, now: SubscriptionNow
+) -> Subscription | None:
+    one = await db.scalar(
+        select(Subscription).where(
+            Subscription.gateway == name, Subscription.external_id == now.external_id
+        )
+    )
+    if not one:
+        if now.status in ("begins", "ended"):
+            return None
+        other = await _running(db, owner)
+        if other:
+            logger.error(f"Owner {owner.id} paid for two plans. The second one ends")
+            await gateway(name).end_now(now.external_id)
+            return None
+        is_first = now.whose.more.get("first") == "1"
+        if now.card:
+            card = owners.fingerprint("card", now.card)
+            if card not in owner.fingerprints:
+                owners.remember(owner, [card])
+                # Only now it is known that this card already tried it
+                is_first = is_first and not await owners.has_tried(db, owner)
+        one = Subscription(
+            owner_id=owner.id,
+            gateway=name,
+            external_id=now.external_id,
+            created_at=now.began_at,
+            bonus=is_first,
+        )
+        if coupon := now.whose.more.get("coupon"):
+            one.coupon_id = UUID(coupon)
+            await coupons.use(db, owner, one.coupon_id)
+        db.add(one)
+        owner.open_checkout = None
+    elif now.card:
+        owners.remember(owner, [owners.fingerprint("card", now.card)])
+    one.plan, one.months, one.price = now.plan, now.months, now.price
+    one.status = now.status if now.status != "begins" else "late"
+    one.trial_ends_at, one.period_ends_at = now.trial_ends_at, now.period_ends_at
+    one.ends_at_period = now.ends_at_period
+    if now.status == "ended":
+        one.ended_at = one.ended_at or datetime.now(UTC)
+    await db.flush()
+    return one
+
+
+async def _write_payment(
+    db: AsyncSession, owner: Owner, name: str, paid: PaymentNow
+) -> None:
+    line: dict = {
+        "owner_id": owner.id,
+        "gateway": name,
+        "external_id": paid.external_id,
+        "charge_id": paid.charge_id,
+        "amount": paid.amount,
+        "paid_at": paid.paid_at,
+    }
+    if paid.subscription_id:
+        now = await gateway(name).subscription(paid.subscription_id)
+        one = await _write(db, owner, name, now)
+        if not one:
+            return
+        line |= {
+            "subscription_id": one.id,
+            "plan": one.plan,
+            "months": one.months if paid.is_whole else 0,
+        }
+    else:
+        line["credits"] = int(paid.whose.more.get("credits", 0))
+        owner.open_checkout = None
+    await db.execute(insert(Payment).values(**line).on_conflict_do_nothing())
+
+
+async def _give_back(db: AsyncSession, owner: Owner, name: str, charge: str) -> None:
+    for payment in await db.scalars(
+        select(Payment).where(
+            Payment.owner_id == owner.id,
+            Payment.gateway == name,
+            Payment.charge_id == charge,
+        )
+    ):
+        payment.refunded_at = payment.refunded_at or datetime.now(UTC)
+    await db.flush()
+
+
+async def _make_cheaper(db: AsyncSession, owner: Owner, name: str, draft: str) -> None:
+    pays = gateway(name)
+    subscription = await pays.draft(draft)
+    if not subscription:
+        return
+    one = await db.scalar(
+        select(Subscription).where(
+            Subscription.gateway == name, Subscription.external_id == subscription
+        )
+    )
+    if one:
+        offer = await offers.current(db, owner.project)
+        found = await _next_discount(db, owner, one, offer)
+        await pays.discount(draft, found.percent if found else 0)
+
+
+async def _next_discount(
+    db: AsyncSession, owner: Owner, one: Subscription | None, offer: Offer
+) -> Discount | None:
+    """The largest one, as they don't add up."""
+    coupon = await coupons.percent_now(db, one)
+    friends = (await referrals.of(db, owner, offer)).percent
+    if not (coupon or friends):
+        return None
+    if coupon >= friends:
+        return Discount(percent=coupon, source="coupon")
+    return Discount(percent=friends, source="referrals")
+
+
+async def _look_again(db: AsyncSession, owner: Owner, one: Subscription) -> BillingOut:
+    """Without waiting for the gateway to say it"""
+    now = await gateway(one.gateway).subscription(one.external_id)
+    await _write(db, owner, one.gateway, now)
+    await _send(db, owner)
+    return await _describe(db, owner)
+
+
+async def _running(db: AsyncSession, owner: Owner) -> Subscription | None:
+    return await db.scalar(
+        select(Subscription).where(
+            Subscription.owner_id == owner.id, Subscription.ended_at.is_(None)
+        )
+    )
+
+
+async def _with_plan(
+    db: AsyncSession, project: str, id: str
+) -> tuple[Owner, Subscription, Offer]:
+    owner = await owners.take(db, project, id)
+    one = await _running(db, owner)
+    if not one:
+        raise ApiError("There is no plan.", code="NEEDS_PLAN", status=403)
+    return owner, one, await offers.current(db, project)
+
+
+def _priced(offer: Offer, id: str, months: int) -> tuple[Plan, int]:
+    plan = offer.plan(id)
+    if not plan or months not in plan.prices:
+        raise NotFound()
+    return plan, plan.prices[months]
+
+
+def _closed() -> ApiError:
+    return ApiError("Plans are not available now.", code="BILLING_OFF", status=403)
+
+
+def _trial_days(offer: Offer, owner: Owner) -> int:
+    return offer.invited_trial_days if owner.invited_by else offer.trial_days
+
+
+async def _send(db: AsyncSession, owner: Owner) -> None:
+    """To ARTA.Credits, what comes from what is here. Repeating it changes nothing."""
+    offer = await offers.current(db, owner.project)
+    if not offer.plans:
+        return
+    one = await _running(db, owner)
+    plan = offer.plan(one.plan) if one else None
+    paid = list(await db.scalars(select(Payment).where(Payment.owner_id == owner.id)))
+    of_plan = [
+        payment
+        for payment in paid
+        if one and payment.subscription_id == one.id and not payment.refunded_at
+    ]
+    # The one of each week begins with the first payment, and not with the trial. With
+    # everything off there is no payment to wait for
+    is_paying = one is not None and (
+        one.status in ("active", "late")
+        and (bool(of_plan) or await coupons.percent_now(db, one) == 100)
+    )
+    await credits.set_plan(
+        owner.project,
+        owner.owner,
+        offer.credits_of(plan.week) if plan and is_paying else None,
+        offer.credits_of(plan.session) if plan and is_paying else None,
+    )
+
+    given = {
+        gift.reference: gift
+        for gift in await db.scalars(select(Gift).where(Gift.owner_id == owner.id))
+    }
+
+    async def give(reference: str, kind: str, amount: int, ends: datetime) -> None:
+        if reference in given or amount <= 0 or ends <= datetime.now(UTC):
+            return
+        await credits.give(owner.project, owner.owner, reference, kind, amount, ends)
+        db.add(Gift(owner_id=owner.id, reference=reference, amount=amount))
+
+    async def take_back(reference: str) -> None:
+        gift = given.get(reference)
+        if gift and not gift.revoked_at:
+            await credits.take_back(owner.project, owner.owner, reference)
+            gift.revoked_at = datetime.now(UTC)
+
+    lasts = timedelta(days=offer.bonus_days)
+    if one and plan and one.bonus:
+        week = offer.credits_of(plan.week)
+        is_leaving = one.status == "trial" and one.ends_at_period
+        if not is_leaving:
+            await give(f"{FIRST}:{one.id}", "bonus", week, one.created_at + lasts)
+        first = min(of_plan, key=lambda payment: payment.paid_at, default=None)
+        if first and first.months > 1:
+            await give(f"{LONG}:{one.id}", "bonus", week, first.paid_at + lasts)
+    # Of a trial that was cancelled, or of a payment that was given back
+    for past in await db.scalars(
+        select(Subscription).where(Subscription.owner_id == owner.id)
+    ):
+        kept = any(
+            payment.subscription_id == past.id and not payment.refunded_at
+            for payment in paid
+        )
+        is_leaving = past.ended_at or (past.status == "trial" and past.ends_at_period)
+        if is_leaving and not kept:
+            await take_back(f"{FIRST}:{past.id}")
+            await take_back(f"{LONG}:{past.id}")
+
+    lasts = timedelta(days=offer.bought_days)
+    for payment in paid:
+        if payment.credits:
+            reference = f"bought:{payment.id}"
+            if payment.refunded_at:
+                await take_back(reference)
+            else:
+                await give(
+                    reference, "bought", payment.credits, payment.paid_at + lasts
+                )
+    for due in (await referrals.of(db, owner, offer)).due:
+        await give(due.reference, "referral", offer.referral_credits, due.ends)
+    await db.flush()
+
+
+async def _describe(db: AsyncSession, owner: Owner) -> BillingOut:
+    offer = await offers.current(db, owner.project)
+    if not offer.plans:
+        raise _closed()
+    one = await _running(db, owner)
+    friends = await referrals.of(db, owner, offer)
+    if friends.due and offer.referral_credits:
+        # Nothing runs by itself, so they arrive when someone looks
+        known = set(
+            await db.scalars(select(Gift.reference).where(Gift.owner_id == owner.id))
+        )
+        if any(due.reference not in known for due in friends.due):
+            await _send(db, owner)
+    has_tried = await owners.has_tried(db, owner)
+    about = {
+        "mode": offer.mode,
+        "trial_days": 0 if has_tried else _trial_days(offer, owner),
+        "discount": await _next_discount(db, owner, one, offer),
+        "code": owner.code,
+        "invited": friends.invited,
+    }
+    plan = offer.plan(one.plan) if one else None
+    if not one or not plan:
+        if one:
+            logger.error(f"The plan {one.plan} of {owner.project} doesn't exist")
+        return BillingOut(plan=offer.free, status="free", **about)
+    return BillingOut(
+        plan=plan,
+        status=one.status,
+        months=one.months,
+        price=one.price,
+        trial_ends_at=one.trial_ends_at if one.status == "trial" else None,
+        period_ends_at=one.period_ends_at,
+        ends_at_period=one.ends_at_period,
+        next_plan=offer.free.id if one.ends_at_period else None,
+        **about,
+    )
+
+
+async def subscribers(
+    project: str, search: str, offset: int, limit: int
+) -> list[SubscriberOut]:
+    query = (
+        select(Subscription, Owner.owner)
+        .join(Owner, Owner.id == Subscription.owner_id)
+        .where(Owner.project == project)
+        .order_by(Subscription.created_at.desc(), Subscription.id)
+    )
+    if search:
+        query = query.where(Owner.owner.icontains(search, autoescape=True))
+    async with session() as db:
+        rows = await db.execute(query.offset(offset).limit(limit))
+        return [
+            SubscriberOut(
+                owner=owner,
+                **{
+                    key: getattr(one, key)
+                    for key in SubscriberOut.model_fields
+                    if key != "owner"
+                },
+            )
+            for one, owner in rows
+        ]
+
+
+async def overview(project: str) -> OverviewOut:
+    since = datetime.now(UTC) - timedelta(days=30)
+    mine = Owner.project == project
+    async with session() as db:
+        rows = await db.execute(
+            select(
+                Subscription.plan,
+                Subscription.status,
+                func.count(),
+                func.sum(Subscription.price / Subscription.months),
+            )
+            .join(Owner, Owner.id == Subscription.owner_id)
+            .where(mine, Subscription.ended_at.is_(None))
+            .group_by(Subscription.plan, Subscription.status)
+        )
+        running = [tuple(row) for row in rows]
+        received = await db.scalar(
+            select(func.coalesce(func.sum(Payment.amount), 0))
+            .join(Owner, Owner.id == Payment.owner_id)
+            .where(mine, Payment.paid_at >= since, Payment.refunded_at.is_(None))
+        )
+        ended = await db.scalar(
+            select(func.count())
+            .select_from(Subscription)
+            .join(Owner, Owner.id == Subscription.owner_id)
+            .where(mine, or_(Subscription.ended_at >= since))
+        )
+    by_plan: dict[str, int] = {}
+    for plan, status, count, _ in running:
+        if status != "trial":
+            by_plan[plan] = by_plan.get(plan, 0) + count
+    return OverviewOut(
+        by_plan=by_plan,
+        trials=sum(count for _, status, count, _ in running if status == "trial"),
+        late=sum(count for _, status, count, _ in running if status == "late"),
+        monthly=int(sum(gives for _, status, _, gives in running if status != "trial")),
+        received=received or 0,
+        ended=ended or 0,
+    )
