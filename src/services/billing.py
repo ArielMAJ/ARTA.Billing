@@ -453,17 +453,29 @@ async def _send(db: AsyncSession, owner: Owner) -> None:
         for payment in paid
         if one and payment.subscription_id == one.id and not payment.refunded_at
     ]
-    # The one of each week begins with the first payment, and not with the trial. With
-    # everything off there is no payment to wait for
+    # With everything off there is no payment to wait for
     is_paying = one is not None and (
         one.status in ("active", "late")
         and (bool(of_plan) or await coupons.percent_now(db, one) == 100)
     )
+    # The use of the AI is the one of the plan since the trial, also while the gateway
+    # makes the first payment, about one hour after it. Who leaves the trial loses it, and
+    # a card that already tried it has to pay first
+    was_paid = one is not None and any(
+        payment.subscription_id == one.id for payment in paid
+    )
+    has_limits = is_paying or (
+        one is not None
+        and (
+            (one.status == "trial" and one.bonus and not one.ends_at_period)
+            or (one.status == "active" and not was_paid)
+        )
+    )
     await credits.set_plan(
         owner.project,
         owner.owner,
-        offer.credits_of(plan.week) if plan and is_paying else None,
-        offer.credits_of(plan.session) if plan and is_paying else None,
+        offer.credits_of(plan.week) if plan and has_limits else None,
+        offer.credits_of(plan.session) if plan and has_limits else None,
     )
 
     given = {
@@ -484,14 +496,13 @@ async def _send(db: AsyncSession, owner: Owner) -> None:
             gift.revoked_at = datetime.now(UTC)
 
     lasts = timedelta(days=offer.bonus_days)
-    if one and plan and one.bonus:
+    if one and plan and one.bonus and is_paying:
         week = offer.credits_of(plan.week)
-        is_leaving = one.status == "trial" and one.ends_at_period
-        if not is_leaving:
-            await give(f"{FIRST}:{one.id}", "bonus", week, one.created_at + lasts)
         first = min(of_plan, key=lambda payment: payment.paid_at, default=None)
+        since = first.paid_at if first else one.created_at
+        await give(f"{FIRST}:{one.id}", "bonus", week, since + lasts)
         if first and first.months > 1:
-            await give(f"{LONG}:{one.id}", "bonus", week, first.paid_at + lasts)
+            await give(f"{LONG}:{one.id}", "bonus", week, since + lasts)
     # Of a trial that was cancelled, or of a payment that was given back
     for past in await db.scalars(
         select(Subscription).where(Subscription.owner_id == owner.id)

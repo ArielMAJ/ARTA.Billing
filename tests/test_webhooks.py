@@ -71,7 +71,7 @@ async def test_nothing_is_saved_when_the_credits_do_not_answer(shop):
     shop.credits.is_down = False
     await shop.again()
     assert (await shop.has("ana"))["status"] == "trial"
-    assert shop.credits.left("ana") == {"first": 6000}
+    assert shop.credits.week("ana") == (6000, 1500)
 
 
 async def test_the_gateway_down(shop):
