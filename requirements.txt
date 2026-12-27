@@ -64,7 +64,7 @@ redis==8.2.1
     # via arta-billing
 requests==2.34.2
     # via stripe
-sqlalchemy==2.0.59
+sqlalchemy==2.1.10
     # via
     #   alembic
     #   arta-billing
