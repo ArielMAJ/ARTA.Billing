@@ -61,6 +61,8 @@ With a key whose hash is in `ADMIN_KEYS_SHA256`, and `X-PROJECT` with the projec
 
 The settings are in [.env.example](.env.example), with what each one does. In Stripe, the webhook goes to `/webhooks/stripe` with the events that are in `EVENTS`, in `src/gateways/stripe.py`.
 
+One account of Stripe serves every project, so the statement of the card says which one it was: `ARTA GESTAO` in a subscription and `ARTA* GESTAO` in credits, from the id of the project. For the second one, the shortened descriptor of the account has to be `ARTA`.
+
 ## Releases
 
 Branches go to `dev`, and `release/x.y.z` goes from `dev` to `main`, which is production, on Vercel. The version is in `pyproject.toml` and in `src/config/env.py`. After changing `uv.lock`, run `make requirements`.

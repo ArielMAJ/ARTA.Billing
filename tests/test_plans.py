@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from src.gateways.stripe import BRAND, _on_the_card
 from tests.conftest import BUYER, OFFER, URLS
 
 
@@ -250,6 +251,29 @@ async def test_credits_only_with_a_plan(shop):
     await shop.subscribe("ana")
     wrong = {**pack, "pack": "other"}
     assert (await shop.ask("POST", "/owners/ana/credits", wrong)).status_code == 404
+
+
+async def test_the_statement_of_the_card_says_what_was_paid(shop):
+    await shop.subscribe("ana")
+    [product] = [
+        body
+        for how, path, body in shop.stripe.asked
+        if (how, path) == ("POST", "/products")
+    ]
+    assert product["statement_descriptor"] == "ARTA GESTAO"
+    pack = {**BUYER, "pack": "small"}
+    assert (await shop.ask("POST", "/owners/ana/credits", pack)).status_code == 200
+    page = shop.stripe.asked[-1][2]
+    assert page["payment_intent_data"]["statement_descriptor_suffix"] == "GESTAO"
+
+
+@pytest.mark.parametrize(
+    "project, name",
+    [("gestao", "GESTAO"), ("my-app", "MY APP"), ("a" * 40, "A" * 16)],
+)
+def test_the_name_of_a_project_fits_in_the_statement(project, name):
+    assert _on_the_card(project) == name
+    assert len(f"{BRAND}* {name}") <= 22
 
 
 async def test_the_page_of_the_gateway(shop):
