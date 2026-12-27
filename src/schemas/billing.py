@@ -90,6 +90,7 @@ class PlansOut(Output):
     currency: str
     plans: list[Plan]
     packs: list[Pack]
+    most_referral_percent: int
 
 
 class Discount(Output):

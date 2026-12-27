@@ -41,7 +41,7 @@ With the header `API-KEY`.
 | `POST /owners/{owner}/checkout` | The address where to pay for a plan |
 | `POST /owners/{owner}/credits` | The address where to buy a pack |
 | `POST /owners/{owner}/coupon` | If a coupon is good for a plan |
-| `POST /owners/{owner}/change`, `/cancel`, `/resume`, `/start` | Another plan, leaving when what was paid ends, going back, and ending the trial now |
+| `POST /owners/{owner}/change`, `/cancel`, `/resume`, `/start` | Another plan (a larger one, or for longer, pays the difference now, and the others use what was already paid), leaving when what was paid ends, going back, and ending the trial now |
 | `POST /owners/{owner}/portal` | Where to change the card and see the receipts |
 | `GET /owners/{owner}/payments` | What it paid |
 

@@ -196,8 +196,7 @@ async def change(project: str, id: str, new: ChangeIn) -> BillingOut:
             one.external_id,
             Article(plan.id, plan.name, price, offer.currency, new.months),
             is_trial=one.status == "trial",
-            is_more=price * one.months > one.price * new.months
-            or new.months > one.months,
+            is_more=_is_more(offer, one, plan, new.months),
         )
         return await _look_again(db, owner, one)
 
@@ -422,6 +421,15 @@ def _priced(offer: Offer, id: str, months: int) -> tuple[Plan, int]:
     if not plan or months not in plan.prices:
         raise NotFound()
     return plan, plan.prices[months]
+
+
+def _is_more(offer: Offer, one: Subscription, plan: Plan, months: int) -> bool:
+    """Whether it is worth having now, and not only when what was paid ends."""
+    order = [known.id for known in offer.plans]
+    if one.plan == plan.id:
+        return months > one.months
+    # One that isn't sold anymore is left at once
+    return one.plan not in order or order.index(plan.id) > order.index(one.plan)
 
 
 def _closed() -> ApiError:
