@@ -45,6 +45,8 @@ class FakeStripe:
         self.refuse: dict[str, tuple[int, dict]] = {}
         """By the method and the beginning of the path"""
         self.bank_says_no = False
+        self.charge: dict = {}
+        """What it says of every charge"""
 
     def new(self, kind: str, **fields) -> dict:
         id = fields.pop("id", None) or f"{kind}_{next(self.ids)}"
@@ -88,6 +90,8 @@ class FakeStripe:
                 return self.of[id]
             case ["POST", "billing_portal", "sessions"]:
                 return {"id": "bps", "url": f"https://portal/{body['customer']}"}
+            case ["GET", "payment_intents", id]:
+                return {"id": id, "latest_charge": self.charge}
             case ["GET", "checkout", "sessions", id] | ["GET", _, id]:
                 return self.of.get(id)
             case ["DELETE", "subscriptions", id]:
@@ -200,6 +204,21 @@ def sign(body: bytes, secret: str = SECRET, at: int | None = None) -> str:
     at = at or int(time.time())
     signed = hmac.new(secret.encode(), f"{at}.".encode() + body, sha256).hexdigest()
     return f"t={at},v1={signed}"
+
+
+class FakeNotifications:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+        self.status = 200
+        self.is_down = False
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if self.is_down:
+            raise httpx.ConnectError("down")
+        assert request.url == "http://notifications/reports"
+        assert request.headers["api-key"] == "notifications-key"
+        self.sent.append(json.loads(request.content))
+        return httpx.Response(self.status, json={"status": "sent"})
 
 
 class FakeCredits:

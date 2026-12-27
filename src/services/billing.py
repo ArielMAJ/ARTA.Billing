@@ -33,7 +33,8 @@ from src.schemas.billing import (
     SubscriberOut,
 )
 from src.schemas.offer import Offer, Plan
-from src.services import coupons, credits, offers, owners, referrals
+from src.services import alerts, coupons, credits, offers, owners, referrals
+from src.services.alerts import NewPayment
 
 FIRST = "first"
 LONG = "long"
@@ -231,10 +232,19 @@ async def start(project: str, id: str) -> BillingOut:
 
 async def hear(name: str, news: News) -> None:
     """Something that the gateway said, which can be repeated or late."""
+    new = await _hear(name, news)
+    # Only after it is saved, so that nothing is told that didn't happen
+    if new:
+        await alerts.payment(name, new)
+
+
+async def _hear(name: str, news: News) -> NewPayment | None:
+    """If it was a payment that wasn't known"""
+    new = None
     async with session() as db:
         whose = news.whose or await _whose_charge(db, name, news.external_id)
         if not whose:
-            return
+            return None
         owner = await owners.take(db, whose.project, whose.owner)
         is_new = await db.scalar(
             insert(Event)
@@ -243,7 +253,7 @@ async def hear(name: str, news: News) -> None:
             .returning(Event.id)
         )
         if not is_new:
-            return
+            return None
         pays = gateway(name)
         match news.about:
             case "subscription":
@@ -252,16 +262,17 @@ async def hear(name: str, news: News) -> None:
             case "invoice":
                 paid = await pays.payment(news.external_id)
                 if paid:
-                    await _write_payment(db, owner, name, paid)
+                    new = await _write_payment(db, owner, name, paid)
             case "checkout":
                 paid = await pays.bought(news.external_id)
                 if paid:
-                    await _write_payment(db, owner, name, paid)
+                    new = await _write_payment(db, owner, name, paid)
             case "refund":
                 await _give_back(db, owner, name, news.external_id)
             case "draft":
                 await _make_cheaper(db, owner, name, news.external_id)
         await _send(db, owner)
+    return new
 
 
 async def _whose_charge(db: AsyncSession, name: str, charge: str) -> Whose | None:
@@ -324,7 +335,8 @@ async def _write(
 
 async def _write_payment(
     db: AsyncSession, owner: Owner, name: str, paid: PaymentNow
-) -> None:
+) -> NewPayment | None:
+    next_at = None
     line: dict = {
         "owner_id": owner.id,
         "gateway": name,
@@ -337,16 +349,20 @@ async def _write_payment(
         now = await gateway(name).subscription(paid.subscription_id)
         one = await _write(db, owner, name, now)
         if not one:
-            return
+            return None
         line |= {
             "subscription_id": one.id,
             "plan": one.plan,
             "months": one.months if paid.is_whole else 0,
         }
+        next_at = None if one.ends_at_period else one.period_ends_at
     else:
         line["credits"] = int(paid.whose.more.get("credits", 0))
         owner.open_checkout = None
-    await db.execute(insert(Payment).values(**line).on_conflict_do_nothing())
+    new = await db.scalar(
+        insert(Payment).values(**line).on_conflict_do_nothing().returning(Payment)
+    )
+    return await alerts.describe(db, owner, new, paid, next_at) if new else None
 
 
 async def _give_back(db: AsyncSession, owner: Owner, name: str, charge: str) -> None:

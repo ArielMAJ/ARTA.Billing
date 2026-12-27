@@ -32,7 +32,9 @@ async def test_the_same_news_many_times_at_once(shop):
     shop.last_event = shop.stripe.event("checkout.session.completed", bought)
     before = len(shop.stripe.asked)
     await asyncio.gather(*(shop.again() for _ in range(20)))
-    assert len(shop.stripe.asked) == before + 1
+    # What was bought, and once more with its charge for the email
+    assert len(shop.stripe.asked) == before + 3
+    assert len(shop.emails.sent) == 1
     # Another event about the same payment
     await shop.hear("checkout.session.async_payment_succeeded", bought)
     assert shop.credits.left("ana")["bought"] == 2000

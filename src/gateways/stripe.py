@@ -5,6 +5,7 @@ everything that happens. No card ever comes here.
 
 import json
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +19,7 @@ from src.gateways.base import (
     Buyer,
     News,
     PaymentNow,
+    Receipt,
     SubscriptionNow,
     Whose,
     WrongSignature,
@@ -267,6 +269,40 @@ class Stripe:
             whose=_read(found["metadata"]),
         )
 
+    async def receipt(self, paid: PaymentNow) -> Receipt:
+        found: dict[str, Any] = {}
+        sold: dict[str, Any] = {}
+        with suppress(Unavailable):
+            if paid.subscription_id:
+                sold = await self._ask(
+                    self._api.invoices.retrieve_async(paid.external_id)
+                )
+                off = sold.get("total_discount_amounts") or []
+                found = {
+                    "name": sold.get("customer_name"),
+                    "email": sold.get("customer_email"),
+                    "phone": sold.get("customer_phone"),
+                    "invoice": sold.get("number"),
+                    "discount": sum(one["amount"] for one in off),
+                }
+            else:
+                sold = await self._ask(
+                    self._api.checkout.sessions.retrieve_async(paid.external_id)
+                )
+                who = sold.get("customer_details") or {}
+                found = {key: who.get(key) for key in ("name", "email", "phone")}
+                off = sold.get("total_details") or {}
+                found["discount"] = off.get("amount_discount") or 0
+        charge: dict[str, Any] = {}
+        with suppress(Unavailable):
+            if paid.charge_id:
+                asked = {"expand": ["latest_charge.balance_transaction"]}
+                intent = await self._ask(
+                    self._api.payment_intents.retrieve_async(paid.charge_id, asked)
+                )
+                charge = intent.get("latest_charge") or {}
+        return _receipt(found, charge, paid.charge_id, sold.get("livemode") is False)
+
     async def draft(self, id: str) -> str | None:
         found = await self._ask(self._api.invoices.retrieve_async(id))
         return _of_invoice(found)[1] if found["status"] == "draft" else None
@@ -370,6 +406,37 @@ class Stripe:
         except stripe.StripeError:
             raise Unavailable(code="GATEWAY_UNAVAILABLE") from None
         return id
+
+
+def _receipt(
+    found: dict[str, Any], charge: dict[str, Any], id: str | None, is_test: bool
+) -> Receipt:
+    who = charge.get("billing_details") or {}
+    where = who.get("address") or {}
+    how = charge.get("payment_method_details") or {}
+    card = how.get("card") or {}
+    parts = [card.get("brand"), card.get("last4"), card.get("funding")]
+    cost = charge.get("balance_transaction") or {}
+    place = [where.get(key) for key in ("city", "state", "country")]
+    if not any(place):
+        place = [card.get("country")]
+    base = f"https://dashboard.stripe.com/{'test/' if is_test else ''}payments"
+    return Receipt(
+        name=found.get("name") or who.get("name"),
+        email=found.get("email") or who.get("email"),
+        phone=found.get("phone") or who.get("phone"),
+        place=", ".join(filter(None, place)) or None,
+        method=" ".join(filter(None, parts)) or how.get("type"),
+        discount=found.get("discount") or 0,
+        fee=cost.get("fee"),
+        net=cost.get("net"),
+        fee_currency=(cost.get("currency") or "").upper(),
+        invoice=found.get("invoice"),
+        statement=charge.get("calculated_statement_descriptor"),
+        risk=(charge.get("outcome") or {}).get("risk_level"),
+        link=f"{base}/{id}" if id else None,
+        is_test=is_test,
+    )
 
 
 def _refused() -> ApiError:

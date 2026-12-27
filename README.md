@@ -61,6 +61,8 @@ With a key whose hash is in `ADMIN_KEYS_SHA256`, and `X-PROJECT` with the projec
 
 The settings are in [.env.example](.env.example), with what each one does. In Stripe, the webhook goes to `/webhooks/stripe` with the events that are in `EVENTS`, in `src/gateways/stripe.py`.
 
+At each new payment, whoever takes care of the platform gets an email with all of it, sent by ARTA.Notifications (`NOTIFICATIONS_URL` and its key). `PUT /alerts` turns it off and on, which is a page of the backoffice. Who paid is asked to Stripe at that moment and isn't kept here.
+
 One account of Stripe serves every project, so the statement of the card says which one it was: `ARTA GESTAO` in a subscription and `ARTA* GESTAO` in credits, from the id of the project. For the second one, the shortened descriptor of the account has to be `ARTA`.
 
 ## Releases
