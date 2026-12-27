@@ -43,6 +43,8 @@ EVENTS = (
     "charge.dispute.created",
 )
 """The ones to choose when the webhook is made"""
+BRAND = "ARTA"
+"""The shortened descriptor of the account in Stripe, which many projects share"""
 
 
 class Stripe:
@@ -131,7 +133,10 @@ class Stripe:
             asked |= {
                 "mode": "payment",
                 "line_items": [{"price_data": one, "quantity": 1}],
-                "payment_intent_data": {"metadata": _written(whose)},
+                "payment_intent_data": {
+                    "metadata": _written(whose),
+                    "statement_descriptor_suffix": _on_the_card(whose.project),
+                },
             }
         if percent_off:
             asked["discounts"] = [{"coupon": await self._off(percent_off)}]
@@ -313,7 +318,12 @@ class Stripe:
         product = f"{project}-{article.id}"
         try:
             await self._api.products.create_async(
-                {"id": product, "name": article.name},
+                {
+                    "id": product,
+                    "name": article.name,
+                    # A subscription only takes the whole text, and from its product
+                    "statement_descriptor": f"{BRAND} {_on_the_card(project)}",
+                },
                 {"idempotency_key": f"product:{product}"},
             )
         except stripe.InvalidRequestError as error:
@@ -364,6 +374,14 @@ class Stripe:
 
 def _refused() -> ApiError:
     return ApiError("The payment was refused.", code="PAYMENT_REFUSED", status=402)
+
+
+def _on_the_card(project: str) -> str:
+    """
+    What people read in the statement of the card, so that they know what they paid.
+    Stripe writes "ARTA* " before it, and all of it has 22 letters at most.
+    """
+    return project.replace("-", " ").upper()[: 22 - len(f"{BRAND}* ")].strip()
 
 
 def _moment(seconds: int) -> datetime:
