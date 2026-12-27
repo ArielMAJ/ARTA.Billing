@@ -51,9 +51,9 @@ With a key whose hash is in `ADMIN_KEYS_SHA256`, and `X-PROJECT` with the projec
 
 ## Security
 
-- `POST /webhooks/{gateway}` is the only address that isn't for our own servers. Nothing is done without the signature of the gateway, and what it says is asked again to the gateway instead of believed.
+- `POST /webhooks/{gateway}` is the only address that someone else calls. Nothing is done without the signature of the gateway, and what it says is asked again to the gateway instead of believed.
 - No card, name or email is kept. Documents, people and cards are only recognized by a hash with `HASH_KEY`.
-- On Vercel, everything stays behind its protection, with an exception only for the address of the webhooks.
+- On Vercel, everything stays behind its protection. Each caller has a Protection Bypass for Automation secret of its own. The one of the gateway goes in the address of the webhook, as `?x-vercel-protection-bypass=`, as it can't send a header.
 
 ## Run it
 
