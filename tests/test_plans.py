@@ -174,6 +174,24 @@ async def test_a_refused_payment_changes_nothing(shop, how):
     assert shop.credits.week("ana") == (1500, 750)
 
 
+async def test_what_is_paid_now_when_the_plan_changes(shop):
+    async def pays_now(plan: str, months: int) -> bool:
+        body = {"plan": plan, "months": months}
+        changed = await shop.ask("POST", "/owners/ana/change", body)
+        assert changed.is_success
+        sent = next(one for *_, one in reversed(shop.stripe.asked) if "items" in one)
+        return sent["proration_behavior"] == "always_invoice"
+
+    await shop.pay(await shop.subscribe("ana", "solo"))
+    # Paying for longer, and then something larger, also when it is for less time
+    assert await pays_now("solo", 6)
+    assert await pays_now("team", 1)
+    # Back to paying each month, and a smaller one for longer, use what was paid
+    assert await pays_now("team", 6)
+    assert not await pays_now("team", 1)
+    assert not await pays_now("solo", 6)
+
+
 async def test_an_old_price_stays_for_who_has_it(shop):
     one = await shop.subscribe("ana")
     dearer = [dict(plan) for plan in OFFER["plans"]]
