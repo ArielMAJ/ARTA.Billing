@@ -91,6 +91,8 @@ class PlansOut(Output):
     plans: list[Plan]
     packs: list[Pack]
     most_referral_percent: int
+    bought_days: int
+    """How long the credits of a pack last"""
 
 
 class Discount(Output):
