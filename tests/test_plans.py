@@ -244,6 +244,11 @@ async def test_without_an_offer_there_is_nothing(world):
     assert (await world.checkout("ana")).status_code == 403
 
 
+async def test_how_long_bought_credits_last_is_said_before_buying(shop):
+    await shop.offer(bought_days=180)
+    assert (await shop.ask("GET", "/plans")).json()["bought_days"] == 180
+
+
 async def test_credits_only_with_a_plan(shop):
     pack = {**BUYER, "pack": "small"}
     refused = await shop.ask("POST", "/owners/ana/credits", pack)
