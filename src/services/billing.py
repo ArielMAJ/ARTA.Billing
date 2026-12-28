@@ -475,15 +475,15 @@ async def _send(db: AsyncSession, owner: Owner) -> None:
         and (bool(of_plan) or await coupons.percent_now(db, one) == 100)
     )
     # The use of the AI is the one of the plan since the trial, also while the gateway
-    # makes the first payment, about one hour after it. Who leaves the trial loses it,
-    # and a card that already tried it has to pay first
+    # makes the first payment, about one hour after it. Who leaves the trial loses it.
+    # A card that already had a trial only goes without the bonus
     was_paid = one is not None and any(
         payment.subscription_id == one.id for payment in paid
     )
     has_limits = is_paying or (
         one is not None
         and (
-            (one.status == "trial" and one.bonus and not one.ends_at_period)
+            (one.status == "trial" and not one.ends_at_period)
             or (one.status == "active" and not was_paid)
         )
     )
