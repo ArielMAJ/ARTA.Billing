@@ -50,6 +50,9 @@ class SubscriptionNow:
     card: str | None
     """The same for the same card, in any account"""
     whose: Whose
+    customer: str | None = None
+    card_ends: str | None = None
+    """Its last four digits, to say which one it is"""
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,8 @@ class Gateway(Protocol):
     def is_ready(self) -> bool: ...
 
     async def new_customer(self, whose: Whose, buyer: Buyer) -> str: ...
+
+    async def buyer(self, customer: str) -> Buyer: ...
 
     async def checkout(
         self,

@@ -7,7 +7,6 @@ says of who paid comes from the gateway at that moment, and isn't kept here.
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-import httpx
 from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -19,7 +18,7 @@ from src.database.models import Owner, Payment, Switch
 from src.gateways import gateway
 from src.gateways.base import PaymentNow, Receipt
 from src.schemas.billing import AlertsOut
-from src.services import offers
+from src.services import mail, offers
 from src.services.words import WORDS
 
 PAYMENTS = "payment-emails"
@@ -27,10 +26,6 @@ SENDER = "ARTA Billing"
 BRASILIA = timezone(timedelta(hours=-3))
 """It has no summer time"""
 LONGEST = 1000
-_client = httpx.AsyncClient(
-    transport=httpx.AsyncHTTPTransport(retries=2),
-    timeout=20,
-)
 
 
 @dataclass(frozen=True)
@@ -50,10 +45,6 @@ class NewPayment:
     next_at: datetime | None
 
 
-def has_emails() -> bool:
-    return bool(Config.NOTIFICATIONS_URL and Config.NOTIFICATIONS_API_KEY)
-
-
 async def is_on() -> bool:
     async with session() as db:
         found = await db.scalar(select(Switch.is_on).where(Switch.name == PAYMENTS))
@@ -61,7 +52,7 @@ async def is_on() -> bool:
 
 
 async def show() -> AlertsOut:
-    return AlertsOut(payments=await is_on() if has_emails() else None)
+    return AlertsOut(payments=await is_on() if mail.is_ready() else None)
 
 
 async def turn(on: bool, by: str) -> None:
@@ -112,8 +103,10 @@ async def describe(
 async def payment(name: str, new: NewPayment) -> None:
     """The payment is already saved, so nothing here can be a problem for it."""
     try:
-        if has_emails() and await is_on():
-            await _send(_write(new, await gateway(name).receipt(new.paid)))
+        if mail.is_ready() and await is_on():
+            await mail.send(
+                "/reports", _write(new, await gateway(name).receipt(new.paid))
+            )
     except Exception as error:
         logger.error(f"A payment wasn't told: {type(error).__name__}")
 
@@ -202,14 +195,3 @@ def _write(new: NewPayment, receipt: Receipt) -> dict:
 def _line(text: str, most: int) -> str:
     """People choose their names, and an email has no line breaks in these places"""
     return " ".join(text.split())[:most]
-
-
-async def _send(body: dict) -> None:
-    headers = {"API-KEY": Config.NOTIFICATIONS_API_KEY}
-    if Config.NOTIFICATIONS_BYPASS_SECRET:
-        headers["x-vercel-protection-bypass"] = Config.NOTIFICATIONS_BYPASS_SECRET
-    response = await _client.post(
-        f"{Config.NOTIFICATIONS_URL}/reports", json=body, headers=headers
-    )
-    if not response.is_success:
-        logger.error(f"The email of a payment wasn't sent: {response.status_code}")

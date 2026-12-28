@@ -94,6 +94,11 @@ class Stripe:
         )
         return made["id"]
 
+    async def buyer(self, customer: str) -> Buyer:
+        found = await self._ask(self._api.customers.retrieve_async(customer))
+        languages = found.get("preferred_locales") or ["pt-BR"]
+        return Buyer(found["email"], found.get("name") or "", languages[0])
+
     async def checkout(
         self,
         whose: Whose,
@@ -229,6 +234,8 @@ class Stripe:
             ),
             card=card.get("fingerprint"),
             whose=_read(found["metadata"]),
+            customer=found.get("customer"),
+            card_ends=card.get("last4"),
         )
 
     async def payment(self, id: str) -> PaymentNow | None:

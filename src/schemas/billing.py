@@ -50,6 +50,9 @@ class CheckoutIn(Who):
     plan: Slug
     months: Months
     coupon: Code | None = None
+    app: text(60, 1) | None = None  # type: ignore[valid-type]
+    plan_url: Address | None = None
+    """The name of the app and where its plan is cancelled, for the email of a trial"""
     email: text(255, 3)  # type: ignore[valid-type]
     name: text(255, 1)  # type: ignore[valid-type]
     language: Literal["pt-BR", "en", "es"] = "pt-BR"
