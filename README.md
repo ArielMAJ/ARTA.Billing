@@ -40,7 +40,8 @@ With the header `API-KEY`.
 | `GET /plans` | What is sold |
 | `GET /owners/{owner}` | Its plan with the limits, the next payment and who it invited |
 | `PUT /owners/{owner}` | Who it is (`person`, `document`) and who invited it (`code`) |
-| `POST /owners/{owner}/checkout` | The address where to pay for a plan |
+| `POST /owners/{owner}/checkout` | The address where to pay for a plan. With `pays_now`, there is no trial |
+| `POST /owners/{owner}/checkout/close` | Closes that address, or says `ALREADY_HAS_PLAN`. Call it before deleting an owner that never paid |
 | `POST /owners/{owner}/credits` | The address where to buy a pack |
 | `POST /owners/{owner}/coupon` | If a coupon is good for a plan |
 | `POST /owners/{owner}/change`, `/cancel`, `/resume`, `/start` | Another plan (a larger one, or for longer, pays the difference now, and the others use what was already paid), leaving when what was paid ends, going back, and ending the trial now |

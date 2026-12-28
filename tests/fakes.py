@@ -86,6 +86,8 @@ class FakeStripe:
                 made["url"] = f"https://pay.example/{made['id']}"
                 return made
             case ["POST", "checkout", "sessions", id, "expire"]:
+                if self.of[id]["status"] != "open":
+                    return None
                 self.of[id]["status"] = "expired"
                 return self.of[id]
             case ["POST", "billing_portal", "sessions"]:

@@ -67,6 +67,8 @@ class CheckoutIn(Who):
     coupon: Code | None = None
     trial: bool = False
     """The person was told that there is one. If there isn't, it is asked again"""
+    pays_now: bool = False
+    """Never with a trial, also for who didn't have one"""
     app: text(60, 1) | None = None  # type: ignore[valid-type]
     plan_url: Address | None = None
     """The name of the app and where its plan is cancelled, for the email of a trial"""
