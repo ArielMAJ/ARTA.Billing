@@ -2,12 +2,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Path
+from fastapi import APIRouter, Path, Query
 
 from src.schemas.billing import (
     BillingOut,
     ChangeIn,
     CheckoutIn,
+    Country,
     CouponCheckIn,
     Discount,
     GoTo,
@@ -24,17 +25,25 @@ from src.utils.rate_limits import consume
 
 router = APIRouter(tags=["Owners"])
 Owner = Annotated[Name, Path()]
+Where = Annotated[Country | None, Query()]
 
 
 @router.get("/plans")
-async def get_plans(project: CurrentProject) -> PlansOut:
-    return await billing.plans(project)
+async def get_plans(
+    project: CurrentProject,
+    country: Where = None,
+    owner: Annotated[Name | None, Query()] = None,
+) -> PlansOut:
+    """In one currency: reais in Brazil, and dollars elsewhere."""
+    return await billing.plans(project, country, owner)
 
 
 @router.get("/owners/{owner}")
-async def get_owner(project: CurrentProject, owner: Owner) -> BillingOut:
+async def get_owner(
+    project: CurrentProject, owner: Owner, country: Where = None
+) -> BillingOut:
     """Its plan, with the limits, and what comes next."""
-    return await billing.get(project, owner)
+    return await billing.get(project, owner, country)
 
 
 @router.put("/owners/{owner}")

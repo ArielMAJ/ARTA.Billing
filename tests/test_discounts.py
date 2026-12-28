@@ -190,6 +190,7 @@ async def test_nobody_invites_itself(shop):
     assert (await invite(shop, "leo", "ana"))["trial_days"] == 7
     # The same card is only known later
     await shop.subscribe("ana", "solo", card="same")
+    await shop.subscribe("leo", "company", card="same")
     await shop.pay(await shop.subscribe("leo", "company", card="same"))
     await shop.later(8)
     has = await shop.has("ana")

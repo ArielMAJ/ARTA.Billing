@@ -132,13 +132,36 @@ async def test_one_trial_for_each_person_and_document(shop, first, second):
     assert "first" not in shop.credits.left("bia")
 
 
-async def test_the_same_card_gets_no_bonus_again(shop):
+async def test_a_card_has_only_one_trial(shop):
     await shop.subscribe("ana", card="same")
-    await shop.subscribe("bia", card="same")
-    assert shop.credits.left("bia") == {}
-    # Only the bonus is once for each card. The limits are the ones of the plan
+    again = await shop.subscribe(
+        "bia", card="same", app="ARTA", plan_url="https://a.example/plan"
+    )
+    # It ended before anything was charged, and nobody is told that it began
+    assert again["status"] == "canceled"
+    assert not shop.emails.to_people
+    has = await shop.has("bia")
+    assert (has["status"], has["trial_days"]) == ("free", 0)
+    at = has["refused_trial"].pop("at")
+    assert at
+    assert has["refused_trial"] == {"plan": "team", "reason": "card"}
+    assert shop.credits.week("bia") == (None, None)
+    # What Stripe says of it later changes nothing
+    await shop.again()
+    await shop.hear("customer.subscription.deleted", again)
+    assert (await shop.has("bia"))["refused_trial"]
+
+    # And it can have the plan without the trial, but not the bonus
+    await shop.page("bia")
+    assert (await shop.has("bia"))["refused_trial"] is None
+    one = await shop.subscribe("bia", card="same")
+    assert one["status"] == "active"
+    has = await shop.has("bia")
+    assert (has["status"], has["refused_trial"]) == ("active", None)
     assert shop.credits.week("bia") == (6000, 1500)
-    assert (await shop.has("bia"))["status"] == "trial"
+    assert shop.credits.left("bia") == {}
+    # Who came first keeps its own
+    assert (await shop.has("ana"))["status"] == "trial"
 
 
 async def test_nothing_that_identifies_people_is_kept(shop):

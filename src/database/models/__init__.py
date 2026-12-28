@@ -73,7 +73,10 @@ class Owner(Base):
     customers: Mapped[dict] = mapped_column(default=dict)
     """Who it is in each gateway"""
     fingerprints: Mapped[list] = mapped_column(default=list)
-    """Hashes of its document, person and cards, to recognize who already tried it"""
+    """Hashes of its document, person, email, browsers and cards, to recognize who
+    already tried it"""
+    looks: Mapped[list] = mapped_column(default=list, server_default="[]")
+    """Hashes of its devices and where they are. They only warn, and stop nobody"""
     open_checkout: Mapped[str | None] = mapped_column(String(255))
     """`gateway:id` of the page where it can still pay. Only one at a time"""
 
@@ -101,6 +104,9 @@ class Subscription(Base):
     """Between one payment and the next"""
     price: Mapped[int]
     """In cents. It stays the same when the one of the plan changes"""
+    currency: Mapped[str] = mapped_column(
+        String(3), default="BRL", server_default="BRL"
+    )
     status: Mapped[str] = mapped_column(String(16))
     """trial, active, late or ended"""
     trial_ends_at: Mapped[datetime | None]
@@ -111,6 +117,20 @@ class Subscription(Base):
     bonus: Mapped[bool] = mapped_column(default=False)
     """If it is the first one, which gives credits"""
     ended_at: Mapped[datetime | None]
+
+
+class RefusedTrial(Base):
+    """Someone who already had one. A line for each reason, to know if it happens."""
+
+    __tablename__ = "refused_trials"
+    __table_args__ = (UniqueConstraint("owner_id", "reason"),)
+
+    owner_id: Mapped[UUID] = mapped_column(ForeignKey("owners.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(16))
+    """person, document, email, browser or card"""
+    plan: Mapped[str | None] = mapped_column(String(40))
+    """Only of a card, which is known after the trial began"""
+    refused_at: Mapped[datetime]
 
 
 class Payment(Base):
@@ -134,6 +154,9 @@ class Payment(Base):
     credits: Mapped[int] = mapped_column(default=0)
     amount: Mapped[int]
     """In cents"""
+    currency: Mapped[str] = mapped_column(
+        String(3), default="BRL", server_default="BRL"
+    )
     paid_at: Mapped[datetime]
     refunded_at: Mapped[datetime | None]
 

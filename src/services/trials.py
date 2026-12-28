@@ -36,7 +36,7 @@ def describe(
     if one.status != "trial" or not (plan and more.get("app") and more.get("plan_url")):
         return None
     first = round(one.price * (100 - percent_off) / 100)
-    return NewTrial(now, plan.name, first, offer.currency)
+    return NewTrial(now, plan.name, first, one.currency)
 
 
 async def begun(name: str, new: NewTrial) -> None:
