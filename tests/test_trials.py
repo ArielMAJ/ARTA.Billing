@@ -16,7 +16,8 @@ async def test_what_was_agreed_is_told_once(shop):
     assert (email["to"], email["language"]) == ("ana@example.com", "es")
     assert email["link"] == APP["plan_url"]
     trial = email["trial"]
-    assert trial.pop("ends_on")
+    ends_on = trial.pop("ends_on")
+    assert ends_on
     assert trial == {
         "plan": "Essencial",
         "account": "Guincho Ana",
