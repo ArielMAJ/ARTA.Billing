@@ -138,7 +138,11 @@ class FakeStripe:
             cancel_at_period_end=False,
             cancel_at=None,
             metadata=data["metadata"],
-            default_payment_method={"id": "pm", "card": {"fingerprint": card}},
+            customer=page["customer"],
+            default_payment_method={
+                "id": "pm",
+                "card": {"fingerprint": card, "last4": "4242"},
+            },
             items={"data": [{"id": "si", "price": price, "current_period_end": ends}]},
         )
         page |= {"status": "complete", "subscription": one["id"]}
@@ -209,15 +213,17 @@ def sign(body: bytes, secret: str = SECRET, at: int | None = None) -> str:
 class FakeNotifications:
     def __init__(self) -> None:
         self.sent: list[dict] = []
+        self.to_people: list[dict] = []
         self.status = 200
         self.is_down = False
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         if self.is_down:
             raise httpx.ConnectError("down")
-        assert request.url == "http://notifications/reports"
+        assert request.url.host == "notifications"
         assert request.headers["api-key"] == "notifications-key"
-        self.sent.append(json.loads(request.content))
+        kept = {"/reports": self.sent, "/emails": self.to_people}
+        kept[request.url.path].append(json.loads(request.content))
         return httpx.Response(self.status, json={"status": "sent"})
 
 

@@ -35,7 +35,8 @@ from sqlalchemy import text
 from src.app import get_app
 from src.database.engine import engine
 from src.gateways import GATEWAYS
-from src.services import alerts, credits
+from src.services import credits
+from src.services import mail as emails
 from src.utils import rate_limits
 from tests.fakes import DAY, FakeCredits, FakeNotifications, FakeStripe
 
@@ -178,7 +179,7 @@ async def world(app, monkeypatch):
         others = httpx.AsyncClient(transport=httpx.MockTransport(world.credits.answer))
         monkeypatch.setattr(credits, "_client", others)
         mail = httpx.AsyncClient(transport=httpx.MockTransport(world.emails.answer))
-        monkeypatch.setattr(alerts, "_client", mail)
+        monkeypatch.setattr(emails, "_client", mail)
         rate_limits._memory.clear()
         yield world
 
