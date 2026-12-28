@@ -33,8 +33,17 @@ from src.schemas.billing import (
     SubscriberOut,
 )
 from src.schemas.offer import Offer, Plan
-from src.services import alerts, coupons, credits, offers, owners, referrals
+from src.services import (
+    alerts,
+    coupons,
+    credits,
+    offers,
+    owners,
+    referrals,
+    trials,
+)
 from src.services.alerts import NewPayment
+from src.services.trials import NewTrial
 
 FIRST = "first"
 LONG = "long"
@@ -107,6 +116,9 @@ async def checkout(project: str, id: str, new: CheckoutIn) -> GoTo:
         more = {"first": "1" if is_first else "0"}
         if coupon:
             more["coupon"] = str(coupon.id)
+        if days and new.app and new.plan_url:
+            more |= {"app": new.app, "plan_url": new.plan_url}
+            more["language"] = new.language
         return await _open(
             db,
             owner,
@@ -234,13 +246,15 @@ async def hear(name: str, news: News) -> None:
     """Something that the gateway said, which can be repeated or late."""
     new = await _hear(name, news)
     # Only after it is saved, so that nothing is told that didn't happen
-    if new:
+    if isinstance(new, NewTrial):
+        await trials.begun(name, new)
+    elif new:
         await alerts.payment(name, new)
 
 
-async def _hear(name: str, news: News) -> NewPayment | None:
-    """If it was a payment that wasn't known"""
-    new = None
+async def _hear(name: str, news: News) -> NewPayment | NewTrial | None:
+    """If it was a payment, or the beginning of a trial, that wasn't known"""
+    new: NewPayment | NewTrial | None = None
     async with session() as db:
         whose = news.whose or await _whose_charge(db, name, news.external_id)
         if not whose:
@@ -258,7 +272,17 @@ async def _hear(name: str, news: News) -> NewPayment | None:
         match news.about:
             case "subscription":
                 now = await pays.subscription(news.external_id)
-                await _write(db, owner, name, now)
+                known = select(Subscription.id).where(
+                    Subscription.gateway == name,
+                    Subscription.external_id == now.external_id,
+                )
+                is_known = await db.scalar(known)
+                one = await _write(db, owner, name, now)
+                if one and not is_known:
+                    offer = await offers.current(db, owner.project)
+                    off = await _next_discount(db, owner, one, offer)
+                    percent = off.percent if off else 0
+                    new = trials.describe(now, one, offer, percent)
             case "invoice":
                 paid = await pays.payment(news.external_id)
                 if paid:

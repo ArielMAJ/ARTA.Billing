@@ -63,6 +63,8 @@ The settings are in [.env.example](.env.example), with what each one does. In St
 
 At each new payment, whoever takes care of the platform gets an email with all of it, sent by ARTA.Notifications (`NOTIFICATIONS_URL` and its key). `PUT /alerts` turns it off and on, which is a page of the backoffice. Who paid is asked to Stripe at that moment and isn't kept here.
 
+When a trial begins, the person gets an email with until when it is free, what is paid then and where to cancel, as the companies of the cards ask. For it, the app sends its name (`app`) and the page of its plan (`plan_url`) in the checkout.
+
 One account of Stripe serves every project, so the statement of the card says which one it was: `ARTA GESTAO` in a subscription and `ARTA* GESTAO` in credits, from the id of the project. For the second one, the shortened descriptor of the account has to be `ARTA`.
 
 ## Releases
