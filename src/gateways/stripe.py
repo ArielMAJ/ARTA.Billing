@@ -234,6 +234,7 @@ class Stripe:
             ),
             card=card.get("fingerprint"),
             whose=_read(found["metadata"]),
+            currency=_currency(price),
             customer=found.get("customer"),
             card_ends=card.get("last4"),
         )
@@ -255,6 +256,7 @@ class Stripe:
             amount=found["amount_paid"],
             paid_at=_moment(times.get("paid_at") or found["created"]),
             whose=whose,
+            currency=_currency(found),
             is_whole=any(
                 not (
                     (line.get("parent") or {}).get("subscription_item_details") or {}
@@ -274,6 +276,7 @@ class Stripe:
             amount=found["amount_total"],
             paid_at=datetime.now(UTC),
             whose=_read(found["metadata"]),
+            currency=_currency(found),
         )
 
     async def receipt(self, paid: PaymentNow) -> Receipt:
@@ -354,6 +357,8 @@ class Stripe:
     async def _price(self, project: str, article: Article) -> str:
         """The one of this amount, which is made the first time"""
         key = f"{project}-{article.id}-{article.months}-{article.price}"
+        if article.currency != "BRL":
+            key += f"-{article.currency.lower()}"
         asked = {"lookup_keys": [key], "active": True, "limit": 1}
         found = await self._ask(self._api.prices.list_async(asked))
         if found["data"]:
@@ -456,6 +461,11 @@ def _on_the_card(project: str) -> str:
     Stripe writes "ARTA* " before it, and all of it has 22 letters at most.
     """
     return project.replace("-", " ").upper()[: 22 - len(f"{BRAND}* ")].strip()
+
+
+def _currency(one: dict[str, Any]) -> str:
+    """The one of the price. Stripe can have shown another one to who paid"""
+    return (one.get("currency") or "brl").upper()
 
 
 def _moment(seconds: int) -> datetime:

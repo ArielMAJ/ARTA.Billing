@@ -16,7 +16,7 @@ All of it in one document for each project, with `PUT /offer`, without a deploy:
 | `gateway` | For who begins from now on. Who has a plan stays where it is |
 | `plans` | Each one with its `prices` in cents for 1 and 6 months, its `limits` (which only the project understands), and `week` and `session`: how many times `week_credits` the owner has in a week, and one person in 5 hours. Exactly one has no prices, and is the free one |
 | `packs` | Credits that are bought once, only by who has a plan. They last `bought_days` |
-| `trial_days`, `invited_trial_days` | Before the first payment. Once for each owner, document, person and card |
+| `trial_days`, `invited_trial_days` | Before the first payment. Once for each owner, person, document, email, browser and card |
 | `referral_percent`, of each plan | What who invited pays less while that plan is paid, up to `most_referral_percent` |
 | `referral_credits` | For who invited, for each month that was paid |
 
@@ -25,7 +25,9 @@ Who already pays keeps the price that it had. `number` is the one of the version
 ## What happens with the credits
 
 - The first payment of the first plan gives one more week of it as a bonus, which lasts `bonus_days`. Paying six months at once gives another one.
-- The limits of the AI are the ones of the plan since the trial, and leaving in the trial ends them. A card that already had a trial only goes without the bonus.
+- The limits of the AI are the ones of the plan since the trial, and leaving in the trial ends them. A card that already had a trial ends the new one at once, without any charge, and the plan can still be paid without a trial.
+- Who already had a trial is recognized by the hashes of its person, document, email (without the dots of Gmail and what comes after a `+`), browser and cards. `looks` (the device and its network) only warns in the backoffice, as two people can be the same.
+- With `prices_usd` in every plan and `price_usd` in every pack, who isn't in Brazil sees and pays dollars. The app says the country. Who has a plan stays with its currency, wherever it goes. Adaptive Pricing, in the settings of Stripe, lets people pay in their own currency.
 - A payment of someone invited counts after `referral_wait_days`, if it wasn't given back.
 - Coupons and referrals don't add up: the largest one is used, in each payment.
 

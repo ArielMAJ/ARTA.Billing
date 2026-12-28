@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field
 
 from src.schemas.fields import Input, Output, clean_text, text
-from src.schemas.offer import Mode, Months, Pack, Plan, Slug
+from src.schemas.offer import Currency, Mode, Months, Pack, Plan, Slug
 
 Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9_:@-][A-Za-z0-9_.:@-]{0,79}$")]
 """Of an owner or a person: an id that doesn't change, and never a name or an email"""
@@ -34,14 +34,29 @@ Code = Annotated[
 ]
 
 
+Country = Annotated[
+    str,
+    BeforeValidator(lambda value: value.strip().upper() if value else value),
+    Field(pattern=r"^[A-Z]{2}$"),
+]
+"""Where the person is now. Without it, it is Brazil"""
+Reason = Literal["person", "document", "email", "browser", "card"]
+
+
 class Who(Input):
     """To recognize someone who already tried it. Only hashes of them are kept"""
 
     person: Name | None = None
     document: Annotated[str, Field(pattern=r"^[A-Z0-9]{5,20}$")] | None = None
+    browser: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")] | None = None
+    """What the app keeps in the browser, whoever is using it"""
+    looks: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,80}$")] | None = None
+    """Of the device and where it is. More than one can be the same, so it only warns"""
 
 
 class RegisterIn(Who):
+    email: text(255, 3) | None = None  # type: ignore[valid-type]
+    country: Country | None = None
     code: Code | None = None
     """Of who invited it. A wrong one is ignored"""
 
@@ -50,6 +65,8 @@ class CheckoutIn(Who):
     plan: Slug
     months: Months
     coupon: Code | None = None
+    trial: bool = False
+    """The person was told that there is one. If there isn't, it is asked again"""
     app: text(60, 1) | None = None  # type: ignore[valid-type]
     plan_url: Address | None = None
     """The name of the app and where its plan is cancelled, for the email of a trial"""
@@ -58,6 +75,7 @@ class CheckoutIn(Who):
     language: Literal["pt-BR", "en", "es"] = "pt-BR"
     done_url: Address
     back_url: Address
+    country: Country | None = None
 
 
 class PackIn(Input):
@@ -67,6 +85,7 @@ class PackIn(Input):
     language: Literal["pt-BR", "en", "es"] = "pt-BR"
     done_url: Address
     back_url: Address
+    country: Country | None = None
 
 
 class PortalIn(Input):
@@ -112,6 +131,14 @@ class Invited(Output):
     """Zero until its payment counts"""
 
 
+class RefusedTrial(Output):
+    """It began and ended at once, without any charge"""
+
+    plan: str
+    reason: Reason
+    at: datetime
+
+
 class BillingOut(Output):
     """What an owner has now"""
 
@@ -120,12 +147,16 @@ class BillingOut(Output):
     status: Status
     months: Months | None = None
     price: int | None = None
+    currency: Currency = "BRL"
+    """Of the plan that it has, or of the one that it would begin now"""
     trial_ends_at: datetime | None = None
     period_ends_at: datetime | None = None
     ends_at_period: bool = False
     next_plan: str | None = None
     trial_days: int
     """That it would have now. Zero for who already tried it"""
+    refused_trial: RefusedTrial | None = None
+    """The last one, when its card already had one. Only until a plan begins"""
     discount: Discount | None = None
     """In the next payment"""
     code: str
@@ -137,6 +168,7 @@ class PaymentOut(Output):
     months: int
     credits: int
     amount: int
+    currency: str
     paid_at: datetime
     refunded_at: datetime | None
 
@@ -189,6 +221,7 @@ class SubscriberOut(Output):
     plan: str
     months: int
     price: int
+    currency: str
     status: str
     ends_at_period: bool
     created_at: datetime
@@ -204,8 +237,24 @@ class OverviewOut(Output):
     """In cents, what the running plans give in a month, without discounts"""
     received: int
     """In cents, in the last 30 days, without what was given back"""
+    monthly_usd: int = 0
+    received_usd: int = 0
+    """The same two, of what was sold in dollars"""
     ended: int
     """In the last 30 days"""
+
+
+class Alike(Output):
+    """Trials of accounts with the same device in the same network. Not a proof"""
+
+    owners: list[str]
+    began_at: list[datetime]
+
+
+class TrialsOut(Output):
+    refused: dict[Reason, int]
+    """In the last 30 days, by what was already known"""
+    alike: list[Alike]
 
 
 class ProjectIn(Input):

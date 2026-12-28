@@ -16,6 +16,7 @@ from src.schemas.billing import (
     ProjectIn,
     ProjectOut,
     SubscriberOut,
+    TrialsOut,
 )
 from src.schemas.offer import OfferIn, OfferOut
 from src.services import alerts, billing, coupons, offers, projects
@@ -84,6 +85,12 @@ async def get_subscribers(
 @router.get("/overview")
 async def get_overview(project: ManagedProject) -> OverviewOut:
     return await billing.overview(project)
+
+
+@router.get("/trials")
+async def get_trials(project: ManagedProject) -> TrialsOut:
+    """The ones that were refused, and accounts that look like the same person."""
+    return await billing.refused_trials(project)
 
 
 @every_project.get("")

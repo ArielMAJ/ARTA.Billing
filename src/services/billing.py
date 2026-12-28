@@ -8,16 +8,24 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from loguru import logger
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database.engine import session
-from src.database.models import Event, Gift, Owner, Payment, Subscription
+from src.database.models import (
+    Event,
+    Gift,
+    Owner,
+    Payment,
+    RefusedTrial,
+    Subscription,
+)
 from src.exceptions.errors import ApiError, Conflict, NotFound
 from src.gateways import gateway
 from src.gateways.base import Article, Buyer, News, PaymentNow, SubscriptionNow, Whose
 from src.schemas.billing import (
+    Alike,
     BillingOut,
     ChangeIn,
     CheckoutIn,
@@ -31,6 +39,7 @@ from src.schemas.billing import (
     PortalIn,
     RegisterIn,
     SubscriberOut,
+    TrialsOut,
 )
 from src.schemas.offer import Offer, Plan
 from src.services import (
@@ -48,26 +57,50 @@ from src.services.trials import NewTrial
 FIRST = "first"
 LONG = "long"
 """References of the credits that come with a plan, and with paying many months"""
+TELL_FOR = timedelta(days=7)
+"""How long who had a trial refused is told why"""
 
 
-async def plans(project: str) -> PlansOut:
+async def plans(project: str, country: str | None, id: str | None) -> PlansOut:
+    """For an owner that has a plan, in the currency that it pays with."""
     async with session() as db:
         offer = await offers.current(db, project)
-    return PlansOut.model_validate(offer)
+        one = None
+        if id:
+            one = await db.scalar(
+                select(Subscription)
+                .join(Owner, Owner.id == Subscription.owner_id)
+                .where(
+                    Owner.project == project,
+                    Owner.owner == id,
+                    Subscription.ended_at.is_(None),
+                )
+            )
+    return PlansOut.model_validate(_for(offer, one, country))
+
+
+def _for(offer: Offer, one: Subscription | None, country: str | None) -> Offer:
+    """Reais in Brazil and dollars elsewhere. Who has a plan stays with its currency."""
+    if one:
+        return offer.sold_in(one.currency)
+    return offer.sold_in("BRL" if country in (None, "BR") else "USD")
 
 
 async def register(project: str, id: str, who: RegisterIn) -> BillingOut:
     async with session() as db:
         owner = await owners.take(db, project, id)
-        owners.remember(owner, owners.of_who(who))
+        found = owners.notice(owner, who)
         await owners.set_inviter(db, owner, who.code)
-        return await _describe(db, owner)
+        # One more company of the same person isn't someone trying again
+        found.pop("person", None)
+        await owners.refuse_trial(db, owner, found)
+        return await _describe(db, owner, who.country)
 
 
-async def get(project: str, id: str) -> BillingOut:
+async def get(project: str, id: str, country: str | None = None) -> BillingOut:
     async with session() as db:
         owner = await owners.take(db, project, id)
-        return await _describe(db, owner)
+        return await _describe(db, owner, country)
 
 
 async def payments(project: str, id: str) -> list[PaymentOut]:
@@ -92,16 +125,35 @@ async def check_coupon(project: str, id: str, new: CouponCheckIn) -> Discount:
 
 
 async def checkout(project: str, id: str, new: CheckoutIn) -> GoTo:
+    page = await _checkout(project, id, new)
+    if not page:
+        # Only now, so that what it was recognized by is kept
+        raise Conflict("There was already a trial.", code="TRIAL_USED")
+    return page
+
+
+async def _checkout(project: str, id: str, new: CheckoutIn) -> GoTo | None:
     async with session() as db:
         owner = await owners.take(db, project, id)
         offer = await offers.current(db, project)
         if offer.mode != "on":
             raise _closed()
+        offer = _for(offer, None, new.country)
         plan, price = _priced(offer, new.plan, new.months)
         if await _running(db, owner):
             raise Conflict("There is already a plan.", code="ALREADY_HAS_PLAN")
-        owners.remember(owner, owners.of_who(new))
+        found = owners.notice(owner, new)
         is_first = not await owners.has_tried(db, owner)
+        if not is_first:
+            await owners.refuse_trial(db, owner, found)
+            # It was told, and goes on without the trial
+            await db.execute(
+                update(RefusedTrial)
+                .where(RefusedTrial.owner_id == owner.id)
+                .values(plan=None)
+            )
+        if new.trial and not is_first:
+            return None
         coupon = (
             await coupons.keep(db, owner, new.coupon, plan.id, new.months)
             if new.coupon
@@ -111,8 +163,8 @@ async def checkout(project: str, id: str, new: CheckoutIn) -> GoTo:
         off = 0
         if not days:
             # In a trial, the first payment gets it when it is made
-            found = await referrals.of(db, owner, offer)
-            off = max(coupon.percent if coupon else 0, found.percent)
+            friends = await referrals.of(db, owner, offer)
+            off = max(coupon.percent if coupon else 0, friends.percent)
         more = {"first": "1" if is_first else "0"}
         if coupon:
             more["coupon"] = str(coupon.id)
@@ -135,21 +187,28 @@ async def buy(project: str, id: str, new: PackIn) -> GoTo:
     async with session() as db:
         owner = await owners.take(db, project, id)
         offer = await offers.current(db, project)
+        one = await _running(db, owner)
+        offer = _for(offer, one, new.country)
         pack = offer.pack(new.pack)
         # Credits are only for who has a plan, also when nobody else can begin one
         if offer.mode == "off":
             raise _closed()
         if not pack:
             raise NotFound()
-        if not await _running(db, owner):
+        if not one:
             raise ApiError("Only with a plan.", code="NEEDS_PLAN", status=403)
+        # Each credit is a cent of real, which says nothing to who pays in dollars
         amount = f"{pack.credits / 100:.2f}".replace(".", ",")
+        name = f"Créditos {amount}"
+        if offer.currency != "BRL":
+            word = "credits" if new.language == "en" else "créditos"
+            name = f"{pack.credits} {word}"
         return await _open(
             db,
             owner,
             offer,
             Whose(project, id, {"credits": str(pack.credits)}),
-            Article(pack.id, f"Créditos {amount}", pack.price, offer.currency),
+            Article(pack.id, name, pack.price, offer.currency),
             new,
         )
 
@@ -201,6 +260,7 @@ async def portal(project: str, id: str, new: PortalIn) -> GoTo:
 async def change(project: str, id: str, new: ChangeIn) -> BillingOut:
     async with session() as db:
         owner, one, offer = await _with_plan(db, project, id)
+        offer = _for(offer, one, None)
         plan, price = _priced(offer, new.plan, new.months)
         if (plan.id, new.months) == (one.plan, one.months):
             return await _describe(db, owner)
@@ -327,6 +387,9 @@ async def _write(
             await gateway(name).end_now(now.external_id)
             return None
         is_first = now.whose.more.get("first") == "1"
+        # Also what changed since the page was opened, such as another one that began
+        if now.status == "trial" and await _is_again(db, owner, name, now):
+            return None
         if now.card:
             card = owners.fingerprint("card", now.card)
             if card not in owner.fingerprints:
@@ -348,6 +411,7 @@ async def _write(
     elif now.card:
         owners.remember(owner, [owners.fingerprint("card", now.card)])
     one.plan, one.months, one.price = now.plan, now.months, now.price
+    one.currency = now.currency
     one.status = now.status if now.status != "begins" else "late"
     one.trial_ends_at, one.period_ends_at = now.trial_ends_at, now.period_ends_at
     one.ends_at_period = now.ends_at_period
@@ -355,6 +419,24 @@ async def _write(
         one.ended_at = one.ended_at or datetime.now(UTC)
     await db.flush()
     return one
+
+
+async def _is_again(
+    db: AsyncSession, owner: Owner, name: str, now: SubscriptionNow
+) -> bool:
+    """
+    The card is only known when the trial already began. If it, or anything else of this
+    owner, already had one, this one ends without any charge.
+    """
+    card = {"card": owners.fingerprint("card", now.card)} if now.card else {}
+    owners.remember(owner, card.values())
+    if not await owners.has_tried(db, owner):
+        return False
+    await gateway(name).end_now(now.external_id)
+    # Told also when it wasn't the card, as the person has to know what happened
+    await owners.refuse_trial(db, owner, card, now.plan)
+    owner.open_checkout = None
+    return True
 
 
 async def _write_payment(
@@ -367,6 +449,7 @@ async def _write_payment(
         "external_id": paid.external_id,
         "charge_id": paid.charge_id,
         "amount": paid.amount,
+        "currency": paid.currency,
         "paid_at": paid.paid_at,
     }
     if paid.subscription_id:
@@ -571,11 +654,14 @@ async def _send(db: AsyncSession, owner: Owner) -> None:
     await db.flush()
 
 
-async def _describe(db: AsyncSession, owner: Owner) -> BillingOut:
+async def _describe(
+    db: AsyncSession, owner: Owner, country: str | None = None
+) -> BillingOut:
     offer = await offers.current(db, owner.project)
     if not offer.plans:
         raise _closed()
     one = await _running(db, owner)
+    offer = _for(offer, one, country)
     friends = await referrals.of(db, owner, offer)
     if friends.due and offer.referral_credits:
         # Nothing runs by itself, so they arrive when someone looks
@@ -591,11 +677,28 @@ async def _describe(db: AsyncSession, owner: Owner) -> BillingOut:
         "discount": await _next_discount(db, owner, one, offer),
         "code": owner.code,
         "invited": friends.invited,
+        "currency": one.currency if one else offer.currency,
     }
     plan = offer.plan(one.plan) if one else None
     if not one or not plan:
         if one:
             logger.error(f"The plan {one.plan} of {owner.project} doesn't exist")
+        refused = await db.scalar(
+            select(RefusedTrial)
+            .where(
+                RefusedTrial.owner_id == owner.id,
+                RefusedTrial.plan.is_not(None),
+                RefusedTrial.refused_at > datetime.now(UTC) - TELL_FOR,
+            )
+            .order_by(RefusedTrial.refused_at.desc())
+            .limit(1)
+        )
+        if refused:
+            about["refused_trial"] = {
+                "plan": refused.plan,
+                "reason": refused.reason,
+                "at": refused.refused_at,
+            }
         return BillingOut(plan=offer.free, status="free", **about)
     return BillingOut(
         plan=plan,
@@ -644,19 +747,22 @@ async def overview(project: str) -> OverviewOut:
             select(
                 Subscription.plan,
                 Subscription.status,
+                Subscription.currency,
                 func.count(),
                 func.sum(Subscription.price / Subscription.months),
             )
             .join(Owner, Owner.id == Subscription.owner_id)
             .where(mine, Subscription.ended_at.is_(None))
-            .group_by(Subscription.plan, Subscription.status)
+            .group_by(Subscription.plan, Subscription.status, Subscription.currency)
         )
         running = [tuple(row) for row in rows]
-        received = await db.scalar(
-            select(func.coalesce(func.sum(Payment.amount), 0))
+        rows = await db.execute(
+            select(Payment.currency, func.sum(Payment.amount))
             .join(Owner, Owner.id == Payment.owner_id)
             .where(mine, Payment.paid_at >= since, Payment.refunded_at.is_(None))
+            .group_by(Payment.currency)
         )
+        received = {currency: amount for currency, amount in rows}
         ended = await db.scalar(
             select(func.count())
             .select_from(Subscription)
@@ -664,14 +770,56 @@ async def overview(project: str) -> OverviewOut:
             .where(mine, or_(Subscription.ended_at >= since))
         )
     by_plan: dict[str, int] = {}
-    for plan, status, count, _ in running:
+    for plan, status, _, count, _ in running:
         if status != "trial":
             by_plan[plan] = by_plan.get(plan, 0) + count
+
+    def monthly(wanted: str) -> int:
+        """Never one plus the other: reais and dollars aren't the same"""
+        return int(
+            sum(
+                gives
+                for _, status, currency, _, gives in running
+                if status != "trial" and currency == wanted
+            )
+        )
+
     return OverviewOut(
         by_plan=by_plan,
-        trials=sum(count for _, status, count, _ in running if status == "trial"),
-        late=sum(count for _, status, count, _ in running if status == "late"),
-        monthly=int(sum(gives for _, status, _, gives in running if status != "trial")),
-        received=received or 0,
+        trials=sum(count for _, status, _, count, _ in running if status == "trial"),
+        late=sum(count for _, status, _, count, _ in running if status == "late"),
+        monthly=monthly("BRL"),
+        received=received.get("BRL", 0),
+        monthly_usd=monthly("USD"),
+        received_usd=received.get("USD", 0),
         ended=ended or 0,
     )
+
+
+ALIKE = text("""
+    WITH tried AS (
+        SELECT look, o.owner, min(s.created_at) AS began_at
+        FROM owners o
+        JOIN subscriptions s ON s.owner_id = o.id AND s.trial_ends_at IS NOT NULL
+        CROSS JOIN LATERAL jsonb_array_elements_text(o.looks) AS look
+        WHERE o.project = :project
+        GROUP BY look, o.owner
+    )
+    SELECT array_agg(owner ORDER BY began_at), array_agg(began_at ORDER BY began_at)
+    FROM tried GROUP BY look HAVING count(*) > 1 ORDER BY max(began_at) DESC LIMIT 50
+""")
+
+
+async def refused_trials(project: str) -> TrialsOut:
+    since = datetime.now(UTC) - timedelta(days=30)
+    async with session() as db:
+        rows = await db.execute(
+            select(RefusedTrial.reason, func.count())
+            .join(Owner, Owner.id == RefusedTrial.owner_id)
+            .where(Owner.project == project, RefusedTrial.refused_at >= since)
+            .group_by(RefusedTrial.reason)
+        )
+        refused = {reason: count for reason, count in rows}
+        groups = await db.execute(ALIKE, {"project": project})
+        alike = {tuple(ids): Alike(owners=ids, began_at=at) for ids, at in groups}
+    return TrialsOut(refused=refused, alike=list(alike.values()))

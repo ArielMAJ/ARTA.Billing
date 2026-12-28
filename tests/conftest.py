@@ -110,7 +110,8 @@ class World:
         return response
 
     async def checkout(self, owner, plan="team", months=1, **more):
-        body = {**BUYER, "plan": plan, "months": months, **more}
+        mail = {"email": f"{owner}@example.com"}
+        body = {**BUYER, **mail, "plan": plan, "months": months, **more}
         return await self.ask("POST", f"/owners/{owner}/checkout", body)
 
     async def page(self, owner, *args, **more) -> str:

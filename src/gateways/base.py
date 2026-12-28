@@ -50,6 +50,7 @@ class SubscriptionNow:
     card: str | None
     """The same for the same card, in any account"""
     whose: Whose
+    currency: str = "BRL"
     customer: str | None = None
     card_ends: str | None = None
     """Its last four digits, to say which one it is"""
@@ -63,6 +64,7 @@ class PaymentNow:
     amount: int
     paid_at: datetime
     whose: Whose
+    currency: str = "BRL"
     is_whole: bool = True
     """False for only the difference between two plans"""
 

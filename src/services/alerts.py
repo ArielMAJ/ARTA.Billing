@@ -26,6 +26,7 @@ SENDER = "ARTA Billing"
 BRASILIA = timezone(timedelta(hours=-3))
 """It has no summer time"""
 LONGEST = 1000
+SYMBOLS = {"BRL": "R$", "USD": "US$"}
 
 
 @dataclass(frozen=True)
@@ -84,13 +85,15 @@ async def describe(
         kind = "again" if await db.scalar(before) else "first"
     plan = offer.plan(new.plan) if new.plan else None
     whole = select(func.sum(Payment.amount)).where(
-        Payment.owner_id == owner.id, Payment.refunded_at.is_(None)
+        Payment.owner_id == owner.id,
+        Payment.refunded_at.is_(None),
+        Payment.currency == new.currency,
     )
     return NewPayment(
         paid=paid,
         project=owner.project,
         owner=owner.owner,
-        currency=offer.currency,
+        currency=new.currency,
         what=plan.name if plan else (new.plan or ""),
         months=new.months,
         credits=new.credits,
@@ -122,7 +125,7 @@ def _write(new: NewPayment, receipt: Receipt) -> dict:
 
     def money(cents: int, currency: str = new.currency) -> str:
         text = local(f"{abs(cents) / 100:,.2f}")
-        sign, symbol = "-" * (cents < 0), "R$" if currency == "BRL" else currency
+        sign, symbol = "-" * (cents < 0), SYMBOLS.get(currency, currency)
         return f"{sign}{symbol} {text}"
 
     def moment(when: datetime | None, shape: str = words["moment"]) -> str | None:
