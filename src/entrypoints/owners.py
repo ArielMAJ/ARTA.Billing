@@ -74,6 +74,12 @@ async def checkout(project: CurrentProject, owner: Owner, new: CheckoutIn) -> Go
     return await billing.checkout(project, owner, new)
 
 
+@router.post("/owners/{owner}/checkout/close", status_code=204)
+async def close_checkout(project: CurrentProject, owner: Owner) -> None:
+    """So that nobody pays for something that is about to be deleted."""
+    await billing.close_checkout(project, owner)
+
+
 @router.post("/owners/{owner}/credits")
 async def buy(project: CurrentProject, owner: Owner, new: PackIn) -> GoTo:
     await consume("checkout", f"{project}:{owner}")

@@ -123,3 +123,27 @@ async def test_nobody_pays_today_what_was_told_as_a_trial(shop):
     # It is known from now on, so the person sees the right thing and chooses again
     assert (await shop.has("bia"))["trial_days"] == 0
     assert (await shop.checkout("bia", browser=BROWSER)).status_code == 200
+
+
+async def test_who_pays_now_has_no_trial(shop):
+    assert (await shop.has("ana"))["trial_days"] == 7
+    one = await shop.subscribe("ana", pays_now=True)
+    assert one["status"] == "active"
+    assert (await shop.has("ana"))["status"] == "active"
+
+
+async def test_a_page_can_be_closed_until_it_is_paid(shop):
+    close = "/owners/ana/checkout/close"
+    # Also when there is none
+    assert (await shop.ask("POST", close)).status_code == 204
+    page = await shop.page("ana", pays_now=True)
+    assert (await shop.ask("POST", close)).status_code == 204
+    assert shop.stripe.of[page]["status"] == "expired"
+
+    page = await shop.page("ana", pays_now=True)
+    one = shop.stripe.subscribe(page)
+    # Stripe knows that it was paid before it says so
+    for _ in range(2):
+        refused = await shop.ask("POST", close)
+        assert refused.json()["error"]["code"] == "ALREADY_HAS_PLAN"
+        await shop.hear("customer.subscription.created", one)

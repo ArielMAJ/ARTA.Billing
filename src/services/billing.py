@@ -159,7 +159,7 @@ async def _checkout(project: str, id: str, new: CheckoutIn) -> GoTo | None:
             if new.coupon
             else None
         )
-        days = _trial_days(offer, owner) if is_first else 0
+        days = _trial_days(offer, owner) if is_first and not new.pays_now else 0
         off = 0
         if not days:
             # In a trial, the first payment gets it when it is made
@@ -181,6 +181,19 @@ async def _checkout(project: str, id: str, new: CheckoutIn) -> GoTo | None:
             trial_days=days,
             percent_off=off,
         )
+
+
+async def close_checkout(project: str, id: str) -> None:
+    """Nobody can pay in the page that was open. For an owner that is about to end."""
+    async with session() as db:
+        owner = await owners.take(db, project, id)
+        is_paid = await _running(db, owner) is not None
+        if owner.open_checkout and not is_paid:
+            name, last = owner.open_checkout.split(":", 1)
+            is_paid = not await gateway(name).close_checkout(last)
+        if is_paid:
+            raise Conflict("There is already a plan.", code="ALREADY_HAS_PLAN")
+        owner.open_checkout = None
 
 
 async def buy(project: str, id: str, new: PackIn) -> GoTo:
