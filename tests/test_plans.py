@@ -136,7 +136,8 @@ async def test_the_same_card_gets_no_bonus_again(shop):
     await shop.subscribe("ana", card="same")
     await shop.subscribe("bia", card="same")
     assert shop.credits.left("bia") == {}
-    assert shop.credits.week("bia") == (None, None)
+    # Only the bonus is once for each card. The limits are the ones of the plan
+    assert shop.credits.week("bia") == (6000, 1500)
     assert (await shop.has("bia"))["status"] == "trial"
 
 

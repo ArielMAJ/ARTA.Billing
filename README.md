@@ -25,7 +25,7 @@ Who already pays keeps the price that it had. `number` is the one of the version
 ## What happens with the credits
 
 - The first payment of the first plan gives one more week of it as a bonus, which lasts `bonus_days`. Paying six months at once gives another one.
-- The limits of the AI are the ones of the plan since the trial, and leaving in the trial ends them. With a card that already had a trial, they begin with the payment.
+- The limits of the AI are the ones of the plan since the trial, and leaving in the trial ends them. A card that already had a trial only goes without the bonus.
 - A payment of someone invited counts after `referral_wait_days`, if it wasn't given back.
 - Coupons and referrals don't add up: the largest one is used, in each payment.
 
