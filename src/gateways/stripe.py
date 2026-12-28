@@ -150,13 +150,16 @@ class Stripe:
         made = await self._ask(self._api.checkout.sessions.create_async(asked))
         return made["id"], made["url"]
 
-    async def close_checkout(self, id: str) -> None:
+    async def close_checkout(self, id: str) -> bool:
         try:
             await self._api.checkout.sessions.expire_async(id)
         except stripe.InvalidRequestError:
-            return  # It was already paid, or ended by itself
+            # It was already paid, or ended by itself
+            made = await self._ask(self._api.checkout.sessions.retrieve_async(id))
+            return made["status"] != "complete"
         except stripe.StripeError:
             raise Unavailable(code="GATEWAY_UNAVAILABLE") from None
+        return True
 
     async def portal(self, customer: str, back_url: str) -> str:
         asked = {"customer": customer, "return_url": back_url}

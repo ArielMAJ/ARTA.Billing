@@ -134,7 +134,9 @@ class Gateway(Protocol):
         """Its id, and where to send the person"""
         ...
 
-    async def close_checkout(self, id: str) -> None: ...
+    async def close_checkout(self, id: str) -> bool:
+        """False when it was already paid"""
+        ...
 
     async def portal(self, customer: str, back_url: str) -> str:
         """Where people change the card and see the receipts"""
