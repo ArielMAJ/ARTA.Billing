@@ -69,20 +69,36 @@ What arrives is never believed: it only says what to ask. So the order doesn't m
 
 Stripe makes the payment about one hour before charging it, and says so. At that moment the largest between the coupon and the referrals goes in it. Nothing has to run by itself: who invited others, and who stopped paying, are counted right then.
 
-## 5. Data
+## 5. One trial for each person
+
+```mermaid
+flowchart LR
+    asks["Someone chooses a plan"] --> known{"Person, document, email or<br/>browser that had a trial?"}
+    known -- yes --> pays["Pays today, without a trial"]
+    known -- no --> stripe["Page of Stripe, with a trial"]
+    stripe --> card{"Card that had a trial?"}
+    card -- no --> trial["The trial begins"]
+    card -- yes --> ends["It ends at once, nothing is charged,<br/>and the app says why"]
+    ends --> pays
+```
+
+The card is only known after the page of Stripe. Only hashes are kept, with a key that isn't in the database.
+
+## 6. Data
 
 | Table | What it has |
 | --- | --- |
 | `projects`, `project_keys` | What was registered. Of a key there is only the hash |
 | `offers` | What each project sells. One line for each change, and the last is in use |
-| `owners` | Its code, who invited it, who it is in each gateway, and hashes to recognize it |
+| `owners` | Its code, who invited it, who it is in each gateway, and hashes to recognize it. The ones of its devices only warn |
+| `refused_trials` | Who tried to have a second trial, and by what it was recognized |
 | `subscriptions` | As the gateway has them. Only one that didn't end for each owner |
 | `payments` | What was paid, and if it was given back |
 | `coupons`, `coupon_uses` | A use is kept for some minutes while someone pays |
 | `gifts` | Which credits were already sent |
 | `events` | Which webhooks were already done |
 
-## 6. From a change to production
+## 7. From a change to production
 
 ```mermaid
 flowchart LR

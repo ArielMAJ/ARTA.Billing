@@ -136,6 +136,8 @@ async def test_the_numbers_of_the_backoffice(shop):
         "monthly": 14900 + 29500 // 6,
         "received": 14900 + 29500,
         "ended": 0,
+        "monthly_usd": 0,
+        "received_usd": 0,
     }
 
 

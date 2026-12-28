@@ -19,6 +19,7 @@ Months = Annotated[
     # The keys of a JSON are always texts
     BeforeValidator(lambda value: {"1": 1, "6": 6}.get(value, value)),
 ]
+Currency = Literal["BRL", "USD"]
 Mode = Literal["on", "subscribers", "off"]
 """`subscribers`: who has a plan goes on, and nobody else can begin one"""
 
@@ -28,6 +29,8 @@ class Plan(Input):
     name: text(40, 1)  # type: ignore[valid-type]
     prices: dict[Months, Cents] = {}
     """By how many months are paid at once. Empty in the free one"""
+    prices_usd: dict[Months, Cents] = {}
+    """The same, for who isn't in Brazil"""
     week: Times
     """How many times `week_credits` the owner has in a week"""
     session: Times
@@ -50,6 +53,7 @@ class Pack(Input):
 
     id: Slug
     price: Cents
+    price_usd: Cents | None = None
     credits: Annotated[int, Field(ge=1, le=1_000_000)]
 
 
@@ -57,7 +61,8 @@ class Offer(Input):
     mode: Mode = "off"
     gateway: Literal["stripe"] = "stripe"
     """For who begins from now on. Who has a plan stays where it is"""
-    currency: Literal["BRL"] = "BRL"
+    currency: Currency = "BRL"
+    """Of `prices` and `price`"""
     plans: Annotated[list[Plan], Field(max_length=10)] = []
     packs: Annotated[list[Pack], Field(max_length=10)] = []
     week_credits: Credits = 0
@@ -79,9 +84,47 @@ class Offer(Input):
                 raise ValueError("REPEATED_ID")
         if self.plans and [bool(plan.prices) for plan in self.plans].count(False) != 1:
             raise ValueError("ONE_FREE_PLAN")
+        if any(set(one.prices_usd) - set(one.prices) for one in self.plans):
+            raise ValueError("DOLLARS_WITHOUT_REAIS")
         if self.mode != "off" and not self.plans:
             raise ValueError("NO_PLANS")
         return self
+
+    @property
+    def has_dollars(self) -> bool:
+        """Only when all of it has both prices, so that nobody sees two currencies"""
+        return (
+            bool(self.plans)
+            and all(set(plan.prices) == set(plan.prices_usd) for plan in self.plans)
+            and all(pack.price_usd for pack in self.packs)
+        )
+
+    def sold_in(self, currency: str) -> "Offer":
+        """The same, with only the prices of this currency in `prices` and `price`."""
+        in_dollars = currency == "USD" and self.has_dollars
+        return self.model_copy(
+            update={
+                "currency": "USD" if in_dollars else "BRL",
+                "plans": [
+                    one.model_copy(
+                        update={
+                            "prices": one.prices_usd if in_dollars else one.prices,
+                            "prices_usd": {},
+                        }
+                    )
+                    for one in self.plans
+                ],
+                "packs": [
+                    one.model_copy(
+                        update={
+                            "price": one.price_usd if in_dollars else one.price,
+                            "price_usd": None,
+                        }
+                    )
+                    for one in self.packs
+                ],
+            }
+        )
 
     @property
     def free(self) -> Plan:

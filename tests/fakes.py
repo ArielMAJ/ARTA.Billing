@@ -159,6 +159,7 @@ class FakeStripe:
             status=status,
             off=off,
             full=amount or price,
+            currency=one["items"]["data"][0]["price"]["currency"],
             amount_paid=0,
             parent={
                 "subscription_details": {
@@ -194,6 +195,7 @@ class FakeStripe:
         page |= {
             "payment_status": "paid",
             "amount_total": amount,
+            "currency": page["line_items"][0]["price_data"]["currency"],
             "payment_intent": f"pi_{checkout}",
         }
         return page
